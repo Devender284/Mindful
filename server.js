@@ -470,6 +470,8 @@ app.get('/api/health', (req, res) => {
     mongo: states[readyState] || String(readyState),
     db: mongoose.connection.name || null,
     atlas: /mongodb\.net/i.test(process.env.MONGODB_URI || ''),
+    firebaseWeb: !!(process.env.FIREBASE_WEB_API_KEY && process.env.FIREBASE_PROJECT_ID),
+    firebaseAdmin: !!getFirebaseAdmin(),
   });
 });
 

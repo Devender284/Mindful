@@ -33,6 +33,7 @@
       'auth/invalid-login-credentials': 'Invalid email or password.',
       'auth/too-many-requests': 'Too many attempts. Please wait and try again.',
       'auth/network-request-failed': 'Network error. Check your connection.',
+      'auth/unauthorized-domain': 'This site is not allowed in Firebase. Add the Render hostname under Authentication → Authorized domains.',
       'auth/operation-not-allowed': 'Email/password sign-in is not enabled in Firebase.',
     };
     return map[code] || err.message || 'Authentication failed.';
@@ -85,14 +86,45 @@
     return data.user;
   }
 
-  async function register(profile) {
-    const auth = await init();
-    const credential = await auth.createUserWithEmailAndPassword(profile.email, profile.password);
-    if (profile.name && credential.user) {
-      await credential.user.updateProfile({ displayName: profile.name });
+  async function registerWithMongo(profile) {
+    const response = await fetch('/api/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profile),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(result.error || 'Registration failed.');
     }
-    const { password, ...safeProfile } = profile;
-    return syncProfile(safeProfile);
+    return {
+      name: profile.name,
+      email: profile.email,
+      quizCompleted: false,
+      quizScore: 0,
+      preferences: profile.preferences,
+    };
+  }
+
+  async function register(profile) {
+    try {
+      const auth = await init();
+      const credential = await auth.createUserWithEmailAndPassword(profile.email, profile.password);
+      if (profile.name && credential.user) {
+        await credential.user.updateProfile({ displayName: profile.name });
+      }
+      const { password, ...safeProfile } = profile;
+      try {
+        return await syncProfile(safeProfile);
+      } catch (syncErr) {
+        console.warn('Firebase profile sync skipped:', syncErr.message);
+        return registerWithMongo(profile);
+      }
+    } catch (err) {
+      if (err && err.message && /not configured/i.test(err.message)) {
+        return registerWithMongo(profile);
+      }
+      throw err;
+    }
   }
 
   async function loginWithMongo(email, password) {
@@ -109,33 +141,45 @@
   }
 
   async function login(email, password) {
-    const auth = await init();
     try {
-      await auth.signInWithEmailAndPassword(email, password);
-      return await syncProfile();
-    } catch (err) {
-      const fallbackCodes = [
-        'auth/user-not-found',
-        'auth/wrong-password',
-        'auth/invalid-credential',
-        'auth/invalid-login-credentials',
-      ];
-      if (!fallbackCodes.includes(err.code)) throw err;
-
-      const mongoUser = await loginWithMongo(email, password);
+      const auth = await init();
       try {
-        await auth.createUserWithEmailAndPassword(email, password);
-        return await syncProfile({
-          name: mongoUser.name,
-          age: mongoUser.age,
-          gender: mongoUser.gender,
-          preferences: mongoUser.preferences,
-        });
-      } catch (createErr) {
-        if (createErr.code === 'auth/email-already-in-use') return mongoUser;
-        console.warn('Could not link Mongo account to Firebase:', createErr);
-        return mongoUser;
+        await auth.signInWithEmailAndPassword(email, password);
+        try {
+          return await syncProfile();
+        } catch (syncErr) {
+          console.warn('Firebase profile sync skipped:', syncErr.message);
+          return await loginWithMongo(email, password);
+        }
+      } catch (err) {
+        const fallbackCodes = [
+          'auth/user-not-found',
+          'auth/wrong-password',
+          'auth/invalid-credential',
+          'auth/invalid-login-credentials',
+        ];
+        if (!fallbackCodes.includes(err.code)) throw err;
+
+        const mongoUser = await loginWithMongo(email, password);
+        try {
+          await auth.createUserWithEmailAndPassword(email, password);
+          return await syncProfile({
+            name: mongoUser.name,
+            age: mongoUser.age,
+            gender: mongoUser.gender,
+            preferences: mongoUser.preferences,
+          });
+        } catch (createErr) {
+          if (createErr.code === 'auth/email-already-in-use') return mongoUser;
+          console.warn('Could not link Mongo account to Firebase:', createErr);
+          return mongoUser;
+        }
       }
+    } catch (err) {
+      if (err && err.message && /not configured/i.test(err.message)) {
+        return loginWithMongo(email, password);
+      }
+      throw err;
     }
   }
 

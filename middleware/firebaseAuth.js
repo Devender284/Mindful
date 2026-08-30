@@ -14,7 +14,10 @@ async function firebaseAuth(req, res, next) {
 
   const admin = getFirebaseAdmin();
   if (!admin) {
-    return res.status(503).json({ error: 'Firebase Admin is not configured' });
+    return res.status(503).json({
+      error: 'Firebase Admin is not configured',
+      hint: 'On Render, add FIREBASE_SERVICE_ACCOUNT_BASE64 (base64 of the admin JSON file) or a valid FIREBASE_SERVICE_ACCOUNT_JSON. A file path only works on your laptop.',
+    });
   }
 
   try {
