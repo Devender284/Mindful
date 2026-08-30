@@ -109,3 +109,12 @@ out/
 
 # Local development files
 .local/
+
+# Firebase Admin credentials (never commit)
+firebase-service-account.json
+**/firebase-service-account*.json
+*firebase-adminsdk*.json
+serviceAccountKey.json
+*-firebase-adminsdk-*.json
+.env.backup
+.env.bak

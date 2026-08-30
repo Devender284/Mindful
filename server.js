@@ -6,62 +6,49 @@ const path = require('path');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 require('dotenv').config();
 const bcrypt = require('bcryptjs');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const { getFirebaseAdmin } = require('./config/firebaseAdmin');
+const firebaseAuth = require('./middleware/firebaseAuth');
+const { setupSwagger } = require('./config/swagger');
+const { buildDashboard } = require('./lib/dashboardStats');
 
 console.log('SERVER: env loaded');
 
 const app = express();
 console.log('SERVER: express app created');
-// Instrument route registration to log paths and detect invalid patterns
-const _origGet = app.get.bind(app);
-const _origPost = app.post.bind(app);
-const _origUse = app.use.bind(app);
-const _origDelete = app.delete ? app.delete.bind(app) : null;
-const { pathToRegexp } = require('path-to-regexp');
 
-app.get = (path, ...args) => {
-  console.log('[ROUTES] registering GET', path);
-  try { if (typeof path === 'string') pathToRegexp(path); } catch(e) { console.error('[ROUTES] pathToRegexp failed for GET', path, e); throw e; }
-  return _origGet(path, ...args);
-};
-app.post = (path, ...args) => {
-  console.log('[ROUTES] registering POST', path);
-  try { if (typeof path === 'string') pathToRegexp(path); } catch(e) { console.error('[ROUTES] pathToRegexp failed for POST', path, e); throw e; }
-  return _origPost(path, ...args);
-};
-app.use = (path, ...args) => {
-  try {
-    const pathDesc = typeof path === 'string' ? path : (path && path.name) ? path.name : '[Function]';
-    console.log('[ROUTES] registering USE', pathDesc);
-  } catch (e) {
-    console.log('[ROUTES] registering USE (unknown path)', e?.message || e);
-  }
-  try {
-    if (typeof path === 'string') { try { pathToRegexp(path); } catch(e) { console.error('[ROUTES] pathToRegexp failed for USE', path, e); throw e; } }
-    return _origUse(path, ...args);
-  } catch (err) {
-    console.error('[ROUTES] app.use error for', path, err && err.stack ? err.stack : err);
-    throw err;
-  }
-};
-if (_origDelete) {
-  app.delete = (path, ...args) => {
-    console.log('[ROUTES] registering DELETE', path);
-    return _origDelete(path, ...args);
-  };
+const isProduction = process.env.NODE_ENV === 'production';
+if (isProduction) {
+  app.set('trust proxy', 1);
 }
-// CORS configuration
-const allowedOrigin = process.env.FRONTEND_ORIGIN || '*';
-console.log('SERVER: allowedOrigin=', allowedOrigin);
+
+app.use(helmet({
+  contentSecurityPolicy: false,
+  crossOriginEmbedderPolicy: false,
+}));
+
+// CORS: wildcard is for local dev only
+let allowedOrigin = process.env.FRONTEND_ORIGIN;
+if (!allowedOrigin) {
+  allowedOrigin = isProduction ? '' : '*';
+}
+if (isProduction && allowedOrigin === '*') {
+  console.warn('⚠️ FRONTEND_ORIGIN=* is not allowed in production. Set FRONTEND_ORIGIN to your public URL.');
+  allowedOrigin = '';
+}
+if (isProduction && !allowedOrigin) {
+  console.warn('⚠️ FRONTEND_ORIGIN is not set. Browser calls from another origin will be blocked.');
+}
+console.log('SERVER: allowedOrigin=', allowedOrigin || '(none)');
 
 console.log('SERVER: registering cors middleware');
 let corsMiddleware;
 try {
   corsMiddleware = cors({
   origin: (origin, callback) => {
-    // allow requests with no origin (like curl, mobile apps, or server-to-server)
     if (!origin) return callback(null, true);
-    // allow all when FRONTEND_ORIGIN is '*', or allow a comma-separated list
-    if (allowedOrigin === '*' || allowedOrigin.split(',').includes(origin)) {
+    if (allowedOrigin === '*' || (allowedOrigin && allowedOrigin.split(',').includes(origin))) {
       return callback(null, true);
     }
     callback(new Error('CORS policy: Origin not allowed'), false);
@@ -77,17 +64,101 @@ try {
 }
 app.use(corsMiddleware);
 
-// Ensure preflight requests are handled
-app.options('*', cors());
-app.use(bodyParser.json());
-app.use(express.static(path.join(__dirname, 'public')));
+app.options(/.*/, cors());
+app.use(bodyParser.json({ limit: '1mb' }));
 
-// (Removed diagnostic wrapper to avoid interfering with Express route registration.)
-
-// Basic route for testing
-app.get('/', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'landingpage.html'));
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please try again later.' },
 });
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many login or register attempts. Try again in 15 minutes.' },
+});
+
+const chatLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many AI requests. Please wait a moment.' },
+});
+
+app.use('/api', apiLimiter);
+app.use('/api/register', authLimiter);
+app.use('/api/login', authLimiter);
+app.use('/api/auth/sync', authLimiter);
+app.use('/api/change-password', authLimiter);
+app.use('/api/delete-account', authLimiter);
+app.use('/api/chat', chatLimiter);
+app.use('/api/diary', chatLimiter);
+app.use('/api/sentiment', chatLimiter);
+app.use('/api/gemini', chatLimiter);
+
+// Never serve secrets even if someone copies them into public/
+app.use((req, res, next) => {
+  const raw = decodeURIComponent(req.path || '').toLowerCase();
+  const blocked =
+    raw === '/.env' ||
+    raw.startsWith('/.env.') ||
+    raw.includes('firebase-adminsdk') ||
+    raw.includes('service-account') ||
+    raw.endsWith('.pem') ||
+    raw.endsWith('.key');
+  if (blocked) return res.status(404).end();
+  next();
+});
+
+const swaggerEnabled = setupSwagger(app);
+
+const legacyRedirects = {
+  '/landingpage.html': '/',
+  '/landingpage.js': '/home/landingpage.js',
+  '/landingpage.css': '/assets/css/landingpage.css',
+  '/css/header.css': '/assets/css/header.css',
+  '/articles.html': '/articles/',
+  '/resources.html': '/resources/',
+  '/dashboard.html': '/dashboard/',
+  '/services.html': '/services/',
+  '/community.html': '/community/',
+  '/about.html': '/about/',
+  '/settings.html': '/settings/',
+  '/diary.html': '/diary/',
+  '/mood.html': '/mood/',
+  '/chatbot.html': '/chatbot/',
+  '/privacy.html': '/privacy/',
+  '/terms.html': '/terms/',
+  '/contact.html': '/contact/',
+  '/quiz.html': '/quiz/',
+  '/report.html': '/report/',
+  '/tasks.html': '/tasks/',
+  '/game.html': '/game/',
+  '/analysis.html': '/analysis/',
+  '/login.html': '/',
+  '/notifications-settings.html': '/settings/notifications.html',
+  '/privacy-settings.html': '/settings/privacy.html',
+  '/appearance-settings.html': '/settings/appearance.html',
+  '/demo-data.js': '/assets/js/demo-data.js',
+  '/tasks.js': '/assets/js/tasks.js',
+};
+
+Object.entries(legacyRedirects).forEach(([from, to]) => {
+  app.get(from, (req, res) => res.redirect(301, to));
+});
+
+app.get('/', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'home', 'index.html'));
+});
+
+app.use('/models', express.static(path.join(__dirname, 'public', 'chatbot', 'models')));
+app.use(express.static(path.join(__dirname, 'public')));
 
 // Test route
 app.get('/test', (req, res) => {
@@ -166,38 +237,51 @@ app.get('/api/articles', (req, res) => {
     res.json(articles);
 });
 
-// MongoDB Connection
-mongoose.connect(process.env.MONGODB_URI, {
-  // Removed deprecated options
-})
-.then(() => {
-  console.log('✅ MongoDB connected successfully');
-})
-.catch((err) => {
-  console.error('❌ MongoDB connection error:', err.message);
-});
+// MongoDB: local Compass/Community OR Atlas. Set MONGODB_URI in .env.
+const mongoUri = process.env.MONGODB_URI;
+if (!mongoUri) {
+  console.error('❌ MONGODB_URI is missing. Copy .env.example to .env and add your Atlas or local URI.');
+} else {
+  mongoose.connect(mongoUri, {
+    serverSelectionTimeoutMS: 15000,
+  })
+  .then(() => {
+    const { host, name } = mongoose.connection;
+    const viaAtlas = /mongodb\.net/i.test(mongoUri);
+    console.log(`✅ MongoDB connected (${viaAtlas ? 'Atlas' : 'local'}) db=${name} host=${host}`);
+  })
+  .catch((err) => {
+    console.error('❌ MongoDB connection error:', err.message);
+    console.error('If you are using Atlas: Network Access must allow your IP (or 0.0.0.0/0 for student deploys), and the password in MONGODB_URI must be URL-encoded.');
+  });
+}
 
-// Gemini AI Init
+// Gemini AI Init — use env only (never hardcode keys in source)
 const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY;
-const genAI = new GoogleGenerativeAI(GOOGLE_API_KEY);
-const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash-preview-05-20' });
+if (!GOOGLE_API_KEY) {
+  console.warn('⚠️ GOOGLE_API_KEY is not set in .env — AI features will fail');
+}
+const genAI = GOOGLE_API_KEY ? new GoogleGenerativeAI(GOOGLE_API_KEY) : null;
+const model = genAI ? genAI.getGenerativeModel({ model: 'gemini-2.5-flash' }) : null;
 
 // Define helper functions
-function getDepressionLevel(score) {
-  if (score <= 10) return 'Minimal';
-  if (score <= 20) return 'Mild';
-  if (score <= 30) return 'Moderate';
-  if (score <= 40) return 'Moderately Severe';
+function getDepressionLevel(score, maxScore = 60) {
+  const max = Number(maxScore) > 0 ? Number(maxScore) : 60;
+  const pct = Number(score) / max;
+  if (pct <= 10 / 60) return 'Minimal';
+  if (pct <= 20 / 60) return 'Mild';
+  if (pct <= 30 / 60) return 'Moderate';
+  if (pct <= 40 / 60) return 'Moderately Severe';
   return 'Severe';
 }
 
 function generateSummary(score, level) {
   const summaries = {
-    'Minimal': 'Your responses indicate minimal symptoms of depression. Continue maintaining your healthy lifestyle and self-care practices.',
-    'Mild': 'Your responses suggest mild symptoms of depression. Consider implementing some self-care strategies and reaching out to your support network.',
-    'Moderate': 'Your responses indicate moderate symptoms of depression. Professional support would be beneficial. Consider speaking with a mental health professional.',
-    'Moderately Severe': 'Your responses suggest moderately severe symptoms of depression. Professional help is strongly recommended. Please reach out to a mental health professional.',
-    'Severe': 'Your responses indicate severe symptoms of depression. Immediate professional help is crucial. Please contact a mental health professional or crisis hotline right away.'
+    'Minimal': 'This screening snapshot suggests few current symptoms. It is not a diagnosis. Continue maintaining your healthy lifestyle and self-care practices.',
+    'Mild': 'This screening snapshot suggests mild symptoms. It is not a diagnosis. Consider self-care strategies and reaching out to your support network.',
+    'Moderate': 'This screening snapshot suggests moderate symptoms. It is not a diagnosis. Professional support would be beneficial.',
+    'Moderately Severe': 'This screening snapshot suggests moderately severe symptoms. It is not a diagnosis. Professional help is strongly recommended.',
+    'Severe': 'This screening snapshot suggests severe symptoms. It is not a diagnosis. Please contact a mental health professional or crisis hotline right away.'
   };
   return summaries[level] || 'Please consult with a mental health professional for personalized guidance.';
 }
@@ -265,9 +349,11 @@ function getRecommendations(level) {
   return recommendations[level] || ['Please consult with a mental health professional for personalized guidance.'];
 }
 
-function getRiskLevel(score) {
-  if (score <= 20) return 'Low Risk';
-  if (score <= 35) return 'Moderate Risk';
+function getRiskLevel(score, maxScore = 60) {
+  const max = Number(maxScore) > 0 ? Number(maxScore) : 60;
+  const pct = Number(score) / max;
+  if (pct <= 20 / 60) return 'Low Risk';
+  if (pct <= 35 / 60) return 'Moderate Risk';
   return 'High Risk';
 }
 
@@ -276,6 +362,9 @@ const UserSchema = new mongoose.Schema({
   name: String,
   email: { type: String, unique: true },
   password: String,
+  firebaseUid: { type: String, unique: true, sparse: true, index: true },
+  emailVerified: { type: Boolean, default: false },
+  authProvider: { type: String },
   age: Number,
   gender: String,
   medicalHistory: String,
@@ -284,6 +373,10 @@ const UserSchema = new mongoose.Schema({
     notificationFrequency: String,
     therapyPreference: String,
     activityReminders: Boolean,
+    profileVisibility: String,
+    activityStatus: Boolean,
+    dataUsage: Boolean,
+    appearance: mongoose.Schema.Types.Mixed,
   },
   quizCompleted: Boolean,
   quizScore: Number,
@@ -294,6 +387,7 @@ const UserSchema = new mongoose.Schema({
     level: String,
     summary: String,
     riskLevel: String,
+    maxScore: Number,
     recommendations: [String],
     responses: mongoose.Schema.Types.Mixed,
   },
@@ -348,14 +442,41 @@ const UserSchema = new mongoose.Schema({
 
 const User = mongoose.model('User', UserSchema);
 
-// Chat endpoint with Gemini AI
+app.get('/api/health', (req, res) => {
+  const states = ['disconnected', 'connected', 'connecting', 'disconnecting'];
+  const readyState = mongoose.connection.readyState;
+  res.json({
+    ok: readyState === 1,
+    mongo: states[readyState] || String(readyState),
+    db: mongoose.connection.name || null,
+    atlas: /mongodb\.net/i.test(process.env.MONGODB_URI || ''),
+  });
+});
+
+app.get('/api/dashboard/:email', async (req, res) => {
+  const { email } = req.params;
+  const days = Number(req.query.days) || 7;
+  if (!email) return res.status(400).json({ error: 'Email is required' });
+
+  try {
+    const user = await User.findOne({ email });
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    res.json(buildDashboard(user, days));
+  } catch (error) {
+    console.error('Dashboard error:', error);
+    res.status(500).json({ error: 'Failed to load dashboard' });
+  }
+});
+
+
+
 app.post('/api/chat', async (req, res) => {
     const { message, email, history, language } = req.body;
     if (!message) {
         return res.status(400).json({ error: 'Message is required' });
     }
 
-    if (!process.env.GOOGLE_API_KEY) {
+    if (!process.env.GOOGLE_API_KEY || !model) {
         console.error('Google API key is missing');
         return res.status(500).json({ error: 'Google API key is not configured' });
     }
@@ -510,7 +631,13 @@ app.post('/api/register', async (req, res) => {
     // Hash the password before saving
     const hashed = bcrypt.hashSync(password, 10);
 
-    const newUser = new User({ ...rest, password: hashed, registrationDate: new Date() });
+    const newUser = new User({
+      ...rest,
+      password: hashed,
+      registrationDate: new Date(),
+      quizCompleted: false,
+      quizScore: 0,
+    });
     await newUser.save();
     res.status(201).json({ message: 'User registered successfully' });
   } catch (error) {
@@ -524,7 +651,7 @@ app.post('/api/login', async (req, res) => {
   const { email, password } = req.body;
   try {
     const user = await User.findOne({ email });
-    if (!user || !bcrypt.compareSync(password, user.password))
+    if (!user || !user.password || !bcrypt.compareSync(password, user.password))
       return res.status(401).json({ error: 'Invalid credentials' });
 
     res.json({
@@ -532,7 +659,7 @@ app.post('/api/login', async (req, res) => {
       user: {
         name: user.name,
         email: user.email,
-        quizCompleted: user.quizCompleted,
+        quizCompleted: !!(user.quizCompleted || (user.report && user.report.quizScore != null)),
         quizScore: user.quizScore,
         preferences: user.preferences,
         moodEntries: (user.moodEntries || []).slice(-7),
@@ -540,6 +667,156 @@ app.post('/api/login', async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ error: 'Server error during login' });
+  }
+});
+
+// ---------------- FIREBASE AUTH (Phase B — additive; bcrypt login/register unchanged) ----------------
+
+function normalizeEmail(email) {
+  return String(email || '').trim().toLowerCase();
+}
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function findUserByEmail(email) {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return null;
+  return User.findOne({
+    email: { $regex: new RegExp(`^${escapeRegex(normalized)}$`, 'i') },
+  });
+}
+
+function authProviderFromToken(decoded) {
+  const provider = decoded.firebase && decoded.firebase.sign_in_provider;
+  if (provider === 'google.com') return 'google';
+  if (provider === 'password') return 'password';
+  return provider || 'password';
+}
+
+function toPublicProfile(user) {
+  return {
+    id: user._id,
+    firebaseUid: user.firebaseUid || null,
+    name: user.name,
+    email: user.email,
+    emailVerified: !!user.emailVerified,
+    authProvider: user.authProvider || null,
+    age: user.age,
+    gender: user.gender,
+    quizCompleted: !!(user.quizCompleted || (user.report && user.report.quizScore != null)),
+    quizScore: user.quizScore,
+    preferences: user.preferences,
+    moodEntries: (user.moodEntries || []).slice(-7),
+    registrationDate: user.registrationDate,
+  };
+}
+
+app.get('/api/firebase-config', (req, res) => {
+  const apiKey = process.env.FIREBASE_WEB_API_KEY;
+  const projectId = process.env.FIREBASE_PROJECT_ID;
+  if (!apiKey || !projectId) {
+    return res.status(503).json({ error: 'Firebase web config is not set on the server' });
+  }
+  res.json({
+    apiKey,
+    authDomain: process.env.FIREBASE_AUTH_DOMAIN || `${projectId}.firebaseapp.com`,
+    projectId,
+    storageBucket: process.env.FIREBASE_STORAGE_BUCKET || `${projectId}.appspot.com`,
+    messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || '',
+    appId: process.env.FIREBASE_WEB_APP_ID || '',
+  });
+});
+
+app.post('/api/auth/sync', firebaseAuth, async (req, res) => {
+  try {
+    const uid = req.firebaseUser.uid;
+    const tokenEmail = normalizeEmail(req.firebaseUser.email);
+
+    if (!uid) {
+      return res.status(401).json({ error: 'Invalid token: missing uid' });
+    }
+    if (!tokenEmail) {
+      return res.status(400).json({ error: 'Firebase token has no email' });
+    }
+
+    const emailVerified = !!req.firebaseUser.email_verified;
+    const authProvider = authProviderFromToken(req.firebaseUser);
+
+    let user = await User.findOne({ firebaseUid: uid });
+
+    if (!user) {
+      user = await User.findOne({
+        email: { $regex: new RegExp(`^${escapeRegex(tokenEmail)}$`, 'i') },
+      });
+
+      if (user) {
+        if (user.firebaseUid && user.firebaseUid !== uid) {
+          return res.status(409).json({
+            error: 'This email is already linked to a different Firebase account',
+          });
+        }
+        user.firebaseUid = uid;
+        user.emailVerified = emailVerified;
+        user.authProvider = authProvider;
+        await user.save();
+      }
+    } else {
+      user.emailVerified = emailVerified;
+      user.authProvider = authProvider;
+      await user.save();
+    }
+
+    if (!user) {
+      const {
+        name,
+        age,
+        gender,
+        medicalHistory,
+        currentMedications,
+        preferences,
+      } = req.body || {};
+
+      user = new User({
+        name: name || req.firebaseUser.name || tokenEmail.split('@')[0],
+        email: tokenEmail,
+        firebaseUid: uid,
+        emailVerified,
+        authProvider,
+        age,
+        gender,
+        medicalHistory,
+        currentMedications,
+        preferences,
+        registrationDate: new Date(),
+      });
+      await user.save();
+    }
+
+    res.json({
+      message: 'User synced',
+      user: toPublicProfile(user),
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ error: 'Email or Firebase UID already exists' });
+    }
+    console.error('Auth sync error:', error);
+    res.status(500).json({ error: 'Failed to sync user' });
+  }
+});
+
+app.get('/api/auth/me', firebaseAuth, async (req, res) => {
+  try {
+    const user = await User.findOne({ firebaseUid: req.firebaseUser.uid });
+    if (!user) {
+      return res.status(404).json({ error: 'User not found. Call POST /api/auth/sync first.' });
+    }
+    res.json({ user: toPublicProfile(user) });
+  } catch (error) {
+    console.error('Auth me error:', error);
+    res.status(500).json({ error: 'Failed to load user' });
   }
 });
 
@@ -697,46 +974,61 @@ app.post('/api/delete-account', async (req, res) => {
 // ---------------- QUIZ ----------------
 
 app.post('/api/submit-quiz', async (req, res) => {
-  const { email, responses } = req.body;
-  const totalScore = Object.values(responses).reduce((sum, val) => sum + parseInt(val), 0);
-  const level = getDepressionLevel(totalScore);
+  const email = normalizeEmail(req.body && req.body.email);
+  const responses = (req.body && req.body.responses) || {};
+  if (!email) {
+    return res.status(400).json({ error: 'Please log in first.' });
+  }
 
-  console.log('Generating report with:', {
-    totalScore,
-    level,
-    recommendations: getRecommendations(level)
+  const scored = {};
+  Object.entries(responses).forEach(([key, val]) => {
+    if (!/^q\d+$/i.test(key)) return;
+    if (String(key).toLowerCase() === 'q26') return;
+    const n = parseInt(val, 10);
+    if (Number.isFinite(n)) scored[key] = n;
   });
+
+  const questionCount = Object.keys(scored).length;
+  if (!questionCount) {
+    return res.status(400).json({ error: 'Please answer the check-in questions.' });
+  }
+
+  const totalScore = Object.values(scored).reduce((sum, val) => sum + val, 0);
+  const maxScore = questionCount * 3;
+  const level = getDepressionLevel(totalScore, maxScore);
 
   const report = {
     timestamp: new Date(),
     quizScore: totalScore,
-    level: level,
+    maxScore,
+    level,
     summary: generateSummary(totalScore, level),
-    riskLevel: getRiskLevel(totalScore),
+    riskLevel: getRiskLevel(totalScore, maxScore),
     recommendations: getRecommendations(level),
-    responses: responses
+    responses: scored,
   };
 
-  console.log('Generated report:', report);
-
   try {
-    const user = await User.findOneAndUpdate(
-      { email },
-      { 
-        quizCompleted: true, 
-        quizScore: totalScore,
-        report: report
-      },
-      { new: true }
-    );
-
+    let user = await findUserByEmail(email);
     if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+      user = await User.create({
+        name: email.split('@')[0],
+        email,
+        quizCompleted: true,
+        quizScore: totalScore,
+        report,
+        registrationDate: new Date(),
+      });
+    } else {
+      user.quizCompleted = true;
+      user.quizScore = totalScore;
+      user.report = report;
+      await user.save();
     }
 
-    res.json({ 
+    res.json({
       message: 'Report generated successfully',
-      report: report
+      report,
     });
   } catch (err) {
     console.error('Error saving report:', err);
@@ -806,6 +1098,7 @@ app.get('/api/mood-history/:email', async (req, res) => {
 app.post('/api/diary', async (req, res) => {
   const { email, text } = req.body;
   if (!email || !text) return res.status(400).json({ error: 'Missing diary or email' });
+  if (!model) return res.status(500).json({ error: 'AI is not configured' });
 
   try {
     const prompt = `Reframe this diary entry positively but keep its meaning and tone similar:\n"${text}"`;
@@ -829,6 +1122,84 @@ app.post('/api/diary', async (req, res) => {
     res.status(500).json({ error: 'Failed to reframe diary entry' });
   }
 });
+
+// Sentiment analysis for diary page
+app.post('/api/sentiment', async (req, res) => {
+  const { text } = req.body;
+  if (!text || !String(text).trim()) {
+    return res.status(400).json({ error: 'Text is required' });
+  }
+  if (!model) return res.status(500).json({ error: 'AI is not configured' });
+
+  try {
+    const prompt = `Analyze the emotional tone of this diary entry. Reply in 2-4 short sentences: overall mood, key emotions, and one gentle supportive suggestion. Do not use bullet lists.\n\nEntry:\n"${text}"`;
+    const result = await model.generateContent({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    });
+    const sentiment = (result.response.text() || '').trim();
+    if (!sentiment) return res.status(500).json({ error: 'Empty sentiment response' });
+    res.json({ sentiment });
+  } catch (error) {
+    console.error('Sentiment error:', error);
+    res.status(500).json({ error: 'Failed to analyze sentiment' });
+  }
+});
+
+// CBT session summary (used by chatbot CBT report form)
+app.post('/api/gemini/summary', async (req, res) => {
+  const { chatHistory } = req.body;
+  if (!Array.isArray(chatHistory) || chatHistory.length === 0) {
+    return res.status(400).json({ error: 'chatHistory is required' });
+  }
+  if (!model) return res.status(500).json({ error: 'AI is not configured' });
+
+  try {
+    const transcript = chatHistory
+      .map((m) => `${m.role || 'user'}: ${m.content || m.text || ''}`)
+      .join('\n')
+      .slice(0, 6000);
+
+    const prompt = `From this CBT chat transcript, extract a JSON object with exactly these string fields:
+initialMood, situation, automaticThought, emotions, cognitiveDistortion, reframedThought, currentMood.
+Use concise values. If unknown, use "". Return ONLY valid JSON, no markdown.
+
+Transcript:
+${transcript}`;
+
+    const result = await model.generateContent({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    });
+    let raw = (result.response.text() || '').trim();
+    raw = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '');
+    const summary = JSON.parse(raw);
+    res.json(summary);
+  } catch (error) {
+    console.error('CBT summary error:', error);
+    res.status(500).json({ error: 'Failed to generate CBT summary' });
+  }
+});
+
+// Appearance preferences (best-effort sync; primary store is client localStorage)
+async function updateAppearancePreferences(req, res) {
+  const { email, appearance } = req.body;
+  if (!email) return res.status(400).json({ error: 'Email is required' });
+
+  try {
+    const user = await User.findOneAndUpdate(
+      { email },
+      { $set: { 'preferences.appearance': appearance || {} } },
+      { new: true }
+    );
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    res.json({ message: 'Appearance preferences updated', user });
+  } catch (error) {
+    console.error('Appearance update error:', error);
+    res.status(500).json({ error: 'Failed to update appearance preferences' });
+  }
+}
+
+app.put('/api/preferences/appearance', updateAppearancePreferences);
+app.post('/api/preferences/appearance', updateAppearancePreferences);
 
 app.get('/api/diary/:email', async (req, res) => {
   try {
@@ -946,36 +1317,37 @@ app.get('/api/tasks/:email', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch tasks' });
-  // Delete task endpoint
-  app.delete('/api/tasks', async (req, res) => {
-    const { email, task, date } = req.body;
-    if (!email || !task || !date) return res.status(400).json({ error: 'Missing task data' });
+  }
+});
 
-    try {
-      const user = await User.findOne({ email });
-      if (!user) return res.status(404).json({ error: 'User not found' });
+// Delete task endpoint (moved out of GET route)
+app.delete('/api/tasks', async (req, res) => {
+  const { email, task, date } = req.body;
+  if (!email || !task || !date) return res.status(400).json({ error: 'Missing task data' });
 
-      const taskDate = new Date(date);
-      taskDate.setHours(0, 0, 0, 0);
+  try {
+    const user = await User.findOne({ email });
+    if (!user) return res.status(404).json({ error: 'User not found' });
 
-      // Find and remove the task
-      const taskIndex = user.dailyTasks.findIndex(t =>
-        t.task === task && t.date.getTime() === taskDate.getTime()
-      );
+    const taskDate = new Date(date);
+    taskDate.setHours(0, 0, 0, 0);
 
-      if (taskIndex === -1) {
-        return res.status(404).json({ error: 'Task not found' });
-      }
+    // Find and remove the task
+    const taskIndex = user.dailyTasks.findIndex(t =>
+      t.task === task && t.date.getTime() === taskDate.getTime()
+    );
 
-      user.dailyTasks.splice(taskIndex, 1);
-      await user.save();
-
-      res.json({ message: 'Task deleted successfully' });
-    } catch (err) {
-      console.error('Delete task error:', err);
-      res.status(500).json({ error: 'Failed to delete task' });
+    if (taskIndex === -1) {
+      return res.status(404).json({ error: 'Task not found' });
     }
-  });
+
+    user.dailyTasks.splice(taskIndex, 1);
+    await user.save();
+
+    res.json({ message: 'Task deleted successfully' });
+  } catch (err) {
+    console.error('Delete task error:', err);
+    res.status(500).json({ error: 'Failed to delete task' });
   }
 });
 
@@ -988,9 +1360,15 @@ const server = app.listen(PORT, '0.0.0.0', (error) => {
         return;
     }
     console.log(`Server running on http://localhost:${PORT}`);
+    if (swaggerEnabled) {
+      console.log(`Swagger UI: http://localhost:${PORT}/api-docs`);
+    } else {
+      console.log('Swagger UI: disabled (production). Set ENABLE_SWAGGER=true to turn on.');
+    }
     console.log('Environment check:');
-    console.log('- Google API Key present: true');
-    console.log('- MongoDB URI: Connected to MongoDB Atlas');
+    console.log('- Google API Key present:', !!process.env.GOOGLE_API_KEY);
+    console.log('- MongoDB URI configured:', !!process.env.MONGODB_URI);
+    console.log('- Firebase Admin configured:', !!getFirebaseAdmin());
 });
 
 server.on('error', (error) => {
