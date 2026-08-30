@@ -1,558 +1,567 @@
-// Wait for DOM to be fully loaded
-document.addEventListener('DOMContentLoaded', function() {
-  // =====================================================
-  // INITIALIZATION
-  // =====================================================
-  
-  // Check if user is logged in
-  const currentUser = JSON.parse(localStorage.getItem('currentUser'));
+document.addEventListener('DOMContentLoaded', function () {
+  const currentUser = readUser();
   if (!currentUser || !currentUser.email) {
-    // Redirect to login if not authenticated
-    window.location.href = '/';
+    window.location.href = '/?login=1&next=' + encodeURIComponent('/settings/');
     return;
   }
-  
-  // Load user data on page load
-  loadUserData();
-  
-  // Get elements
-  const menuItems = document.querySelectorAll('.menu-item');
-  const settingsSections = document.querySelectorAll('.settings-section');
-  const logoutBtn = document.getElementById('logout-btn');
-  const logoutModal = document.getElementById('logout-modal');
-  const cancelLogoutBtn = document.getElementById('cancel-logout');
-  const confirmLogoutBtn = document.getElementById('confirm-logout');
-  const closeModalBtn = document.querySelector('.close-modal');
-  const themeOptions = document.querySelectorAll('.theme-option');
-  const fontOptions = document.querySelectorAll('.font-option');
-  const mobileMenuBtn = document.querySelector('.mobile-menu-btn');
-  const navLinks = document.querySelector('.nav-links');
-  const navLinkItems = document.querySelectorAll('.nav-link');
-  
-  // =====================================================
-  // FUNCTIONS
-  // =====================================================
-  
-  /**
-   * Load user data from localStorage and populate the settings forms
-   */
-  function loadUserData() {
-    const user = JSON.parse(localStorage.getItem('currentUser'));
-    const userPreferences = JSON.parse(localStorage.getItem('userPreferences')) || {};
-    
-    if (user) {
-      // Update header if present
-      const headerNameEl = document.querySelector('.user-name');
-      const headerEmailEl = document.querySelector('.user-email');
-      const avatarEl = document.querySelector('.avatar-placeholder');
 
-      if (headerNameEl) headerNameEl.textContent = user.name || 'User';
-      if (headerEmailEl) headerEmailEl.textContent = user.email;
-      if (avatarEl) avatarEl.textContent = (user.name || 'U').split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
+  const SECTIONS = ['account', 'notifications', 'privacy', 'appearance'];
+  const NOTIF_KEYS = [
+    'accountActivity',
+    'moodReminders',
+    'contentUpdates',
+    'communityMessages',
+    'browserNotifications',
+    'soundEffects',
+  ];
+  const PRIVACY_KEYS = [
+    'onlineStatus',
+    'lastSeen',
+    'activityFeed',
+    'analytics',
+    'personalization',
+    'cookies',
+  ];
 
-      // Update account form fields if present
-      const fullnameEl = document.getElementById('fullname');
-      const emailEl = document.getElementById('email');
-      const bioEl = document.getElementById('bio');
+  const els = {
+    avatar: document.getElementById('settings-avatar'),
+    name: document.getElementById('settings-name'),
+    email: document.getElementById('settings-email'),
+    quizStatus: document.getElementById('quiz-status'),
+    fullname: document.getElementById('fullname'),
+    emailInput: document.getElementById('email'),
+    bio: document.getElementById('bio'),
+    passwordSection: document.getElementById('password-section'),
+    passwordLocked: document.getElementById('password-locked'),
+    deletePasswordGroup: document.getElementById('delete-password-group'),
+    toastRoot: document.getElementById('toast-root'),
+  };
 
-      if (fullnameEl) fullnameEl.value = user.name || '';
-      if (emailEl) emailEl.value = user.email;
-      if (bioEl) bioEl.value = userPreferences.bio || '';
+  let hasLocalPassword = false;
+  let canUseFirebasePassword = false;
+
+  fillFromLocal(currentUser);
+  showSection(sectionFromHash());
+  loadFromServer(currentUser.email);
+  wireEvents();
+
+  function readUser() {
+    try {
+      return JSON.parse(localStorage.getItem('currentUser'));
+    } catch {
+      return null;
     }
-    
-    // Load theme preference (robust; avoid unsupported selectors)
-    const savedTheme = localStorage.getItem('userTheme') || 'light';
-    const themeOptionNodes = document.querySelectorAll('.theme-option');
-    if (themeOptionNodes && themeOptionNodes.length) {
-      themeOptionNodes.forEach(opt => opt.classList.remove('active'));
-      // Try to match by data-theme attribute or inner span text
-      let matched = false;
-      themeOptionNodes.forEach(opt => {
-        const span = opt.querySelector('span');
-        const text = span ? span.textContent.trim().toLowerCase() : '';
-        const dataTheme = opt.dataset && opt.dataset.theme ? String(opt.dataset.theme).toLowerCase() : '';
-        if (text === savedTheme.toLowerCase() || dataTheme === savedTheme.toLowerCase()) {
-          opt.classList.add('active');
-          matched = true;
-        }
+  }
+
+  function readPrefs() {
+    try {
+      return JSON.parse(localStorage.getItem('userPreferences')) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writePrefs(next) {
+    localStorage.setItem('userPreferences', JSON.stringify(next));
+  }
+
+  function initials(name) {
+    return String(name || 'User')
+      .split(' ')
+      .filter(Boolean)
+      .map((part) => part[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 2) || 'U';
+  }
+
+  function fillFromLocal(user) {
+    const prefs = readPrefs();
+    setProfile(user.name, user.email, prefs.bio || user.bio || '', !!user.quizCompleted);
+    applyNotificationPrefs(prefs.notifications || {}, prefs.notificationFrequency || 'daily');
+    applyPrivacyPrefs(prefs.privacy || {
+      profileVisibility: prefs.profileVisibility || 'community',
+      onlineStatus: prefs.activityStatus !== false,
+      analytics: prefs.dataUsage !== false,
+    });
+    applyAppearancePrefs(prefs.appearance || {
+      theme: localStorage.getItem('userTheme') || 'light',
+      fontSize: localStorage.getItem('userFontSize') || 'medium',
+    });
+  }
+
+  function setProfile(name, email, bio, quizCompleted) {
+    const safeName = name || 'User';
+    els.avatar.textContent = initials(safeName);
+    els.name.textContent = safeName;
+    els.email.textContent = email || '';
+    els.fullname.value = name || '';
+    els.emailInput.value = email || '';
+    els.bio.value = bio || '';
+    els.quizStatus.textContent = quizCompleted ? 'Check-in complete' : 'Check-in pending';
+    els.quizStatus.classList.toggle('done', !!quizCompleted);
+  }
+
+  function setPasswordAvailability() {
+    const firebaseReady = window.MindfulAuth && typeof MindfulAuth.canChangePassword === 'function';
+    canUseFirebasePassword = firebaseReady ? MindfulAuth.canChangePassword() : false;
+    const canChange = hasLocalPassword || canUseFirebasePassword;
+    els.passwordSection.classList.toggle('hidden', !canChange);
+    els.passwordLocked.classList.toggle('hidden', canChange);
+    els.deletePasswordGroup.classList.toggle('hidden', !canChange);
+  }
+
+  async function loadFromServer(email) {
+    try {
+      const res = await fetch('/api/settings/' + encodeURIComponent(email));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status !== 404) toast(data.error || 'Could not load saved settings.', 'error');
+        setPasswordAvailability();
+        return;
+      }
+
+      hasLocalPassword = !!data.hasPassword;
+      const prefs = data.preferences || {};
+      const merged = Object.assign(readPrefs(), prefs, {
+        bio: data.bio,
+        notifications: prefs.notifications || {},
+        privacy: prefs.privacy || {},
+        appearance: prefs.appearance || {},
       });
-      // Fallback: mark first option active
-      if (!matched) themeOptionNodes[0].classList.add('active');
-    }
-    
-    // Load font preference
-    const savedFontSize = localStorage.getItem('userFontSize') || 'medium';
-    document.querySelectorAll('.font-option').forEach(opt => {
-      opt.classList.remove('active');
-    });
-    document.querySelectorAll('.font-option').forEach(opt => {
-      if (opt.textContent.toLowerCase() === savedFontSize.toLowerCase()) {
-        opt.classList.add('active');
-      }
-    });
-    
-    // Load notification preferences
-    // Load notification preferences (guard against pages that don't include these controls)
-    const emailNotifications = JSON.parse(localStorage.getItem('emailNotifications')) ?? true;
-    const newsletter = JSON.parse(localStorage.getItem('newsletter')) ?? true;
-    const communityUpdates = JSON.parse(localStorage.getItem('communityUpdates')) ?? false;
+      writePrefs(merged);
 
-    const notificationCheckboxes = document.querySelectorAll('.notification-option input[type="checkbox"]');
-    if (notificationCheckboxes && notificationCheckboxes.length >= 3) {
-      notificationCheckboxes[0].checked = emailNotifications;
-      notificationCheckboxes[1].checked = newsletter;
-      notificationCheckboxes[2].checked = communityUpdates;
-    }
-
-    // Load privacy preferences (guarded)
-    const profileVisibility = localStorage.getItem('profileVisibility') || 'members';
-    const activityStatus = JSON.parse(localStorage.getItem('activityStatus')) ?? true;
-    const dataUsage = JSON.parse(localStorage.getItem('dataUsage')) ?? true;
-
-    const privacySelect = document.querySelector('.privacy-select');
-    if (privacySelect) privacySelect.value = profileVisibility;
-
-    const privacyCheckboxes = document.querySelectorAll('.privacy-option input[type="checkbox"]');
-    if (privacyCheckboxes && privacyCheckboxes.length >= 2) {
-      privacyCheckboxes[0].checked = activityStatus;
-      privacyCheckboxes[1].checked = dataUsage;
-    }
-  }
-  
-  /**
-   * Capitalize first letter of string
-   */
-  function capitalizeFirstLetter(str) {
-    return str.charAt(0).toUpperCase() + str.slice(1);
-  }
-  
-  /**
-   * Show success message
-   */
-  function showSuccessMessage(message = 'Changes saved successfully!') {
-    const successMessage = document.createElement('div');
-    successMessage.className = 'success-message';
-    successMessage.textContent = message;
-    successMessage.style.cssText = `
-      padding: 1rem;
-      margin-top: 1rem;
-      background-color: rgba(76, 175, 80, 0.2);
-      color: #2e7d32;
-      border: 1px solid #4caf50;
-      border-radius: 0.5rem;
-      animation: slideDown 0.3s ease-out;
-      font-weight: 500;
-    `;
-    
-    // Find the active section and append to it
-    const activeSection = document.querySelector('.settings-section.active');
-    if (activeSection) {
-      // Remove previous success message if exists
-      const oldMsg = activeSection.querySelector('.success-message');
-      if (oldMsg) oldMsg.remove();
-      
-      activeSection.appendChild(successMessage);
-      
-      // Remove after 3 seconds
-      setTimeout(() => {
-        successMessage.remove();
-      }, 3000);
-    }
-  }
-  
-  /**
-   * Show error message
-   */
-  function showErrorMessage(message = 'Something went wrong!') {
-    const errorMessage = document.createElement('div');
-    errorMessage.className = 'error-message';
-    errorMessage.textContent = message;
-    errorMessage.style.cssText = `
-      padding: 1rem;
-      margin-top: 1rem;
-      background-color: rgba(244, 67, 54, 0.2);
-      color: #c62828;
-      border: 1px solid #f44336;
-      border-radius: 0.5rem;
-      animation: slideDown 0.3s ease-out;
-      font-weight: 500;
-    `;
-    
-    const activeSection = document.querySelector('.settings-section.active');
-    if (activeSection) {
-      const oldMsg = activeSection.querySelector('.error-message');
-      if (oldMsg) oldMsg.remove();
-      
-      activeSection.appendChild(errorMessage);
-      
-      setTimeout(() => {
-        errorMessage.remove();
-      }, 4000);
-    }
-  }
-  
-  /**
-   * Validate email format
-   */
-  function validateEmail(email) {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    return emailRegex.test(email);
-  }
-  
-  /**
-   * Validate password strength
-   */
-  function validatePassword(password) {
-    if (password.length < 8) {
-      return { valid: false, message: 'Password must be at least 8 characters long' };
-    }
-    if (!/[A-Z]/.test(password)) {
-      return { valid: false, message: 'Password must contain at least one uppercase letter' };
-    }
-    if (!/[a-z]/.test(password)) {
-      return { valid: false, message: 'Password must contain at least one lowercase letter' };
-    }
-    if (!/[0-9]/.test(password)) {
-      return { valid: false, message: 'Password must contain at least one number' };
-    }
-    return { valid: true, message: 'Password is strong' };
-  }
-  
-  // Toggle between settings sections (Account stays inline; other items open separate pages)
-  menuItems.forEach(item => {
-    item.addEventListener('click', function() {
-      // Remove active class from all menu items
-      menuItems.forEach(mi => mi.classList.remove('active'));
-      // Add active class to clicked menu item
-      this.classList.add('active');
-
-      const sectionId = this.getAttribute('data-section');
-
-      // For the main 'account' section, show inline content. For others, navigate to dedicated pages.
-      if (sectionId === 'account') {
-        // Hide all settings sections and set display none
-        settingsSections.forEach(section => {
-          section.classList.remove('active');
-          section.style.display = 'none';
-        });
-
-        const target = document.getElementById('account');
-        if (target) {
-          target.classList.add('active');
-          target.style.display = '';
-        }
-        return;
-      }
-
-      // Map section ids to dedicated pages
-      const pageMap = {
-        notifications: '/settings/notifications.html',
-        privacy: '/settings/privacy.html',
-        appearance: '/settings/appearance.html'
-      };
-
-      const dest = pageMap[sectionId];
-      if (dest) {
-        // Use relative navigation so it works when served
-        window.location.href = dest;
-      } else {
-        // Fallback: attempt to show inline if present
-        const target = document.getElementById(sectionId);
-        if (target) {
-          settingsSections.forEach(section => {
-            section.classList.remove('active');
-            section.style.display = 'none';
-          });
-          target.classList.add('active');
-          target.style.display = '';
-        }
-      }
-    });
-  });
-  
-  // Handle theme selection
-  themeOptions.forEach(option => {
-    option.addEventListener('click', function() {
-      // Remove active class from all theme options
-      themeOptions.forEach(opt => opt.classList.remove('active'));
-      // Add active class to clicked theme option
-      this.classList.add('active');
-      
-      // Get theme name from span text
-      const themeName = this.querySelector('span').textContent.toLowerCase();
-      localStorage.setItem('userTheme', themeName);
-      
-      // Apply theme to document
-      applyTheme(themeName);
-    });
-  });
-  
-  /**
-   * Apply theme to the entire app
-   */
-  function applyTheme(theme) {
-    if (theme === 'dark') {
-      document.documentElement.style.filter = 'invert(1) hue-rotate(180deg)';
-    } else if (theme === 'light') {
-      document.documentElement.style.filter = 'none';
-    }
-    // System theme would use prefers-color-scheme
-  }
-  
-  // Handle font size selection
-  fontOptions.forEach(option => {
-    option.addEventListener('click', function() {
-      // Remove active class from all font options
-      fontOptions.forEach(opt => opt.classList.remove('active'));
-      // Add active class to clicked font option
-      this.classList.add('active');
-      
-      // Get font size
-      const fontSize = this.textContent.toLowerCase();
-      localStorage.setItem('userFontSize', fontSize);
-      
-      // Apply font size
-      applyFontSize(fontSize);
-    });
-  });
-  
-  /**
-   * Apply font size to the app
-   */
-  function applyFontSize(size) {
-    let rootFontSize = '16px';
-    if (size === 'small') rootFontSize = '14px';
-    if (size === 'medium') rootFontSize = '16px';
-    if (size === 'large') rootFontSize = '18px';
-    
-    document.documentElement.style.fontSize = rootFontSize;
-  }
-  
-  // Show logout confirmation modal
-  // Show/hide logout confirmation modal only when modal elements exist (dedicated pages may not have them)
-  function hideModal() {
-    if (logoutModal) logoutModal.style.display = 'none';
-  }
-
-  if (logoutBtn && logoutModal) {
-    logoutBtn.addEventListener('click', function() {
-      logoutModal.style.display = 'block';
-    });
-
-    // Close modal when clicking the close button (if present)
-    if (closeModalBtn) closeModalBtn.addEventListener('click', hideModal);
-
-    // Close modal when clicking cancel button (if present)
-    if (cancelLogoutBtn) cancelLogoutBtn.addEventListener('click', hideModal);
-
-    // Logout user when clicking confirm button (if present)
-    if (confirmLogoutBtn) {
-      confirmLogoutBtn.addEventListener('click', function() {
-        localStorage.removeItem('currentUser');
-        localStorage.removeItem('userPreferences');
-        console.log('User logged out');
-        window.location.href = '/';
-      });
-    }
-
-    // Close modal when clicking outside of it
-    window.addEventListener('click', function(event) {
-      if (event.target === logoutModal) {
-        hideModal();
-      }
-    });
-  }
-  
-  // Toggle mobile menu
-  if (mobileMenuBtn) {
-    mobileMenuBtn.addEventListener('click', function() {
-      navLinks.classList.toggle('active');
-    });
-  }
-  
-  // Handle navigation link clicks
-  navLinkItems.forEach(link => {
-    link.addEventListener('click', function(e) {
-      // Remove active class from all links
-      navLinkItems.forEach(item => item.classList.remove('active'));
-      // Add active class to clicked link
-      this.classList.add('active');
-    });
-  });
-  
-  // =====================================================
-  // FORM HANDLERS
-  // =====================================================
-  
-  /**
-   * Handle Account Settings Form Submission
-   */
-  const accountForm = document.querySelector('#account .settings-form');
-  if (accountForm) {
-    accountForm.addEventListener('submit', async function(event) {
-      event.preventDefault();
-      
-      const fullname = document.getElementById('fullname').value.trim();
-      const email = document.getElementById('email').value.trim();
-      const bio = document.getElementById('bio').value.trim();
-      
-      // Validation
-      if (!fullname) {
-        showErrorMessage('Full name is required');
-        return;
-      }
-      
-      if (!validateEmail(email)) {
-        showErrorMessage('Please enter a valid email address');
-        return;
-      }
-      
-      // Save to localStorage
-      const user = JSON.parse(localStorage.getItem('currentUser'));
-      user.name = fullname;
-      user.email = email;
+      const user = readUser() || {};
+      user.name = data.name || user.name;
+      user.email = data.email || user.email;
+      user.bio = data.bio || '';
+      user.quizCompleted = data.quizCompleted;
       localStorage.setItem('currentUser', JSON.stringify(user));
-      
-      // Save bio to preferences
-      const preferences = JSON.parse(localStorage.getItem('userPreferences')) || {};
-      preferences.bio = bio;
-      localStorage.setItem('userPreferences', JSON.stringify(preferences));
-      
-      // Try to sync with backend
-      try {
-        const response = await fetch('/api/update-profile', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, name: fullname, bio })
-        });
-        
-        if (response.ok) {
-          showSuccessMessage('Account settings saved successfully!');
-        } else {
-          showSuccessMessage('Changes saved locally (offline mode)');
+
+      setProfile(data.name, data.email, data.bio, data.quizCompleted);
+      applyNotificationPrefs(prefs.notifications || {}, prefs.notificationFrequency || 'daily');
+      applyPrivacyPrefs(prefs.privacy || {
+        profileVisibility: prefs.profileVisibility || 'community',
+        onlineStatus: prefs.activityStatus !== false,
+        lastSeen: true,
+        activityFeed: false,
+        analytics: prefs.dataUsage !== false,
+        personalization: true,
+        cookies: true,
+      });
+      applyAppearancePrefs(prefs.appearance || merged.appearance || {});
+    } catch {
+      toast('Showing locally saved settings. The server could not be reached.', 'error');
+    } finally {
+      setPasswordAvailability();
+    }
+  }
+
+  function applyNotificationPrefs(notifications, frequency) {
+    const defaults = {
+      accountActivity: true,
+      moodReminders: true,
+      contentUpdates: true,
+      communityMessages: false,
+      browserNotifications: false,
+      soundEffects: false,
+    };
+    NOTIF_KEYS.forEach((key) => {
+      const input = document.getElementById('notif-' + key);
+      if (!input) return;
+      input.checked = Object.prototype.hasOwnProperty.call(notifications, key)
+        ? !!notifications[key]
+        : defaults[key];
+    });
+    document.querySelectorAll('[data-frequency]').forEach((btn) => {
+      btn.classList.toggle('selected', btn.dataset.frequency === (frequency || 'daily'));
+    });
+  }
+
+  function applyPrivacyPrefs(privacy) {
+    const select = document.getElementById('profileVisibility');
+    if (select) select.value = privacy.profileVisibility || 'community';
+    PRIVACY_KEYS.forEach((key) => {
+      const input = document.getElementById('privacy-' + key);
+      if (!input) return;
+      if (Object.prototype.hasOwnProperty.call(privacy, key)) {
+        input.checked = !!privacy[key];
+      }
+    });
+  }
+
+  function collectAppearance() {
+    return {
+      theme: document.querySelector('.theme-option.active')?.dataset.theme || 'light',
+      fontSize: document.querySelector('.font-option.active')?.dataset.size || 'medium',
+      highContrast: document.getElementById('appear-highContrast').checked,
+      reduceAnimations: document.getElementById('appear-reduceAnimations').checked,
+      largerFocus: document.getElementById('appear-largerFocus').checked,
+      colorBlindMode: document.getElementById('appear-colorBlindMode').checked,
+    };
+  }
+
+  function applyAppearancePrefs(appearance) {
+    const theme = appearance.theme || 'light';
+    const fontSize = appearance.fontSize || 'medium';
+    document.querySelectorAll('.theme-option').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.theme === theme);
+    });
+    document.querySelectorAll('.font-option').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.size === fontSize);
+    });
+    document.getElementById('appear-highContrast').checked = !!appearance.highContrast;
+    document.getElementById('appear-reduceAnimations').checked = !!appearance.reduceAnimations;
+    document.getElementById('appear-largerFocus').checked = !!appearance.largerFocus;
+    document.getElementById('appear-colorBlindMode').checked = !!appearance.colorBlindMode;
+    persistAppearance(Object.assign({ theme, fontSize }, appearance), false);
+  }
+
+  function persistAppearance(appearance, saveLocalOnly) {
+    const prefs = readPrefs();
+    prefs.appearance = appearance;
+    writePrefs(prefs);
+    localStorage.setItem('userTheme', appearance.theme);
+    localStorage.setItem('userFontSize', appearance.fontSize);
+
+    const resolved =
+      appearance.theme === 'system'
+        ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        : appearance.theme;
+    document.documentElement.setAttribute('data-theme', resolved);
+    document.documentElement.setAttribute('data-font-size', appearance.fontSize);
+    document.documentElement.setAttribute('data-high-contrast', appearance.highContrast ? 'true' : 'false');
+    document.documentElement.setAttribute('data-reduce-motion', appearance.reduceAnimations ? 'true' : 'false');
+    document.documentElement.setAttribute('data-larger-focus', appearance.largerFocus ? 'true' : 'false');
+    document.documentElement.setAttribute('data-color-blind', appearance.colorBlindMode ? 'true' : 'false');
+    const sizes = { small: '15px', medium: '16px', large: '18px' };
+    document.documentElement.style.fontSize = sizes[appearance.fontSize] || sizes.medium;
+    return saveLocalOnly;
+  }
+
+  function sectionFromHash() {
+    const hash = (location.hash || '#account').replace('#', '');
+    return SECTIONS.includes(hash) ? hash : 'account';
+  }
+
+  function showSection(id) {
+    const sectionId = SECTIONS.includes(id) ? id : 'account';
+    document.querySelectorAll('.settings-section').forEach((section) => {
+      section.classList.toggle('active', section.id === sectionId);
+    });
+    document.querySelectorAll('.menu-item').forEach((item) => {
+      item.classList.toggle('active', item.dataset.section === sectionId);
+    });
+    if (location.hash.replace('#', '') !== sectionId) {
+      history.replaceState(null, '', '#' + sectionId);
+    }
+  }
+
+  function toast(message, type) {
+    const node = document.createElement('div');
+    node.className = 'toast ' + (type === 'error' ? 'error' : 'success');
+    node.textContent = message;
+    els.toastRoot.appendChild(node);
+    setTimeout(() => node.remove(), 5000);
+  }
+
+  async function readApiError(res) {
+    const data = await res.json().catch(() => ({}));
+    return data.error || 'Something went wrong.';
+  }
+
+  function openModal(id) {
+    const modal = document.getElementById(id);
+    if (modal) modal.hidden = false;
+  }
+
+  function closeModal(id) {
+    const modal = document.getElementById(id);
+    if (modal) modal.hidden = true;
+  }
+
+  function wireEvents() {
+    document.querySelectorAll('.menu-item').forEach((item) => {
+      item.addEventListener('click', () => showSection(item.dataset.section));
+    });
+    window.addEventListener('hashchange', () => showSection(sectionFromHash()));
+
+    document.getElementById('account-form').addEventListener('submit', saveProfile);
+    document.getElementById('password-form').addEventListener('submit', savePassword);
+    document.getElementById('save-notifications-btn').addEventListener('click', saveNotifications);
+    document.getElementById('save-privacy-btn').addEventListener('click', savePrivacy);
+    document.getElementById('save-appearance-btn').addEventListener('click', saveAppearance);
+
+    document.querySelectorAll('[data-frequency]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-frequency]').forEach((other) => other.classList.remove('selected'));
+        btn.classList.add('selected');
+      });
+    });
+
+    document.querySelectorAll('.theme-option').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.theme-option').forEach((other) => other.classList.remove('active'));
+        btn.classList.add('active');
+        persistAppearance(collectAppearance(), true);
+      });
+    });
+
+    document.querySelectorAll('.font-option').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.font-option').forEach((other) => other.classList.remove('active'));
+        btn.classList.add('active');
+        persistAppearance(collectAppearance(), true);
+      });
+    });
+
+    ['appear-highContrast', 'appear-reduceAnimations', 'appear-largerFocus', 'appear-colorBlindMode'].forEach((id) => {
+      document.getElementById(id).addEventListener('change', () => persistAppearance(collectAppearance(), true));
+    });
+
+    document.getElementById('logout-btn').addEventListener('click', () => openModal('logout-modal'));
+    document.getElementById('cancel-logout').addEventListener('click', () => closeModal('logout-modal'));
+    document.getElementById('confirm-logout').addEventListener('click', doLogout);
+    document.getElementById('delete-account-btn').addEventListener('click', () => openModal('delete-modal'));
+    document.getElementById('delete-form').addEventListener('submit', deleteAccount);
+
+    document.querySelectorAll('[data-close]').forEach((btn) => {
+      btn.addEventListener('click', () => closeModal(btn.getAttribute('data-close')));
+    });
+
+    document.querySelectorAll('.modal').forEach((modal) => {
+      modal.addEventListener('click', (event) => {
+        if (event.target === modal) modal.hidden = true;
+      });
+    });
+  }
+
+  async function saveProfile(event) {
+    event.preventDefault();
+    const name = els.fullname.value.trim();
+    const bio = els.bio.value.trim();
+    const email = currentUser.email;
+    if (!name) {
+      toast('Full name is required.', 'error');
+      return;
+    }
+
+    const user = readUser() || currentUser;
+    user.name = name;
+    user.bio = bio;
+    localStorage.setItem('currentUser', JSON.stringify(user));
+    const prefs = readPrefs();
+    prefs.bio = bio;
+    writePrefs(prefs);
+    setProfile(name, email, bio, user.quizCompleted);
+
+    const btn = document.getElementById('save-profile-btn');
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/update-profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, name, bio }),
+      });
+      if (!res.ok) {
+        toast(await readApiError(res), 'error');
+        return;
+      }
+      toast('Profile saved.');
+    } catch {
+      toast('Could not reach the server. Profile was kept on this device only.', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function savePassword(event) {
+    event.preventDefault();
+    const currentPassword = document.getElementById('current-password').value;
+    const newPassword = document.getElementById('new-password').value;
+    const confirmPassword = document.getElementById('confirm-password').value;
+
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      toast('All password fields are required.', 'error');
+      return;
+    }
+    if (newPassword.length < 6) {
+      toast('New password must be at least 6 characters.', 'error');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast('New passwords do not match.', 'error');
+      return;
+    }
+
+    try {
+      if (canUseFirebasePassword && window.MindfulAuth && MindfulAuth.changePassword) {
+        await MindfulAuth.changePassword(currentPassword, newPassword);
+        if (hasLocalPassword) {
+          await fetch('/api/change-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: currentUser.email, currentPassword, newPassword }),
+          });
         }
-      } catch (error) {
-        showSuccessMessage('Changes saved locally (offline mode)');
+        document.getElementById('password-form').reset();
+        toast('Password updated.');
+        return;
       }
-    });
+
+      const res = await fetch('/api/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: currentUser.email, currentPassword, newPassword }),
+      });
+      if (!res.ok) {
+        toast(await readApiError(res), 'error');
+        return;
+      }
+      document.getElementById('password-form').reset();
+      toast('Password updated.');
+    } catch (err) {
+      const message = (window.MindfulAuth && MindfulAuth.friendlyError(err)) || err.message || 'Could not update password.';
+      toast(message, 'error');
+    }
   }
-  
-  /**
-   * Handle Password Change Form
-   */
-  const passwordForm = document.querySelector('.password-form');
-  if (passwordForm) {
-    passwordForm.addEventListener('submit', async function(event) {
-      event.preventDefault();
-      
-      const currentPassword = document.getElementById('current-password').value;
-      const newPassword = document.getElementById('new-password').value;
-      const confirmPassword = document.getElementById('confirm-password').value;
-      
-      // Validation
-      if (!currentPassword || !newPassword || !confirmPassword) {
-        showErrorMessage('All password fields are required');
+
+  async function saveNotifications() {
+    const notifications = {};
+    NOTIF_KEYS.forEach((key) => {
+      notifications[key] = document.getElementById('notif-' + key).checked;
+    });
+    const frequency = document.querySelector('[data-frequency].selected')?.dataset.frequency || 'daily';
+    const prefs = readPrefs();
+    prefs.notifications = notifications;
+    prefs.notificationFrequency = frequency;
+    writePrefs(prefs);
+
+    try {
+      const res = await fetch('/api/preferences/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: currentUser.email,
+          notifications,
+          frequency,
+          notificationFrequency: frequency,
+        }),
+      });
+      if (!res.ok) {
+        toast(await readApiError(res), 'error');
         return;
       }
-      
-      if (newPassword !== confirmPassword) {
-        showErrorMessage('New passwords do not match');
+      toast('Notification preferences saved.');
+    } catch {
+      toast('Saved on this device only. The server could not be reached.', 'error');
+    }
+  }
+
+  async function savePrivacy() {
+    const privacy = { profileVisibility: document.getElementById('profileVisibility').value };
+    PRIVACY_KEYS.forEach((key) => {
+      privacy[key] = document.getElementById('privacy-' + key).checked;
+    });
+    const prefs = readPrefs();
+    prefs.privacy = privacy;
+    prefs.profileVisibility = privacy.profileVisibility;
+    prefs.activityStatus = privacy.onlineStatus;
+    prefs.dataUsage = privacy.analytics;
+    writePrefs(prefs);
+
+    try {
+      const res = await fetch('/api/preferences/privacy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: currentUser.email, privacy }),
+      });
+      if (!res.ok) {
+        toast(await readApiError(res), 'error');
         return;
       }
-      
-      const passwordValidation = validatePassword(newPassword);
-      if (!passwordValidation.valid) {
-        showErrorMessage(passwordValidation.message);
+      toast('Privacy settings saved.');
+    } catch {
+      toast('Saved on this device only. The server could not be reached.', 'error');
+    }
+  }
+
+  async function saveAppearance() {
+    const appearance = collectAppearance();
+    persistAppearance(appearance, true);
+    try {
+      const res = await fetch('/api/preferences/appearance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: currentUser.email, appearance }),
+      });
+      if (!res.ok) {
+        toast(await readApiError(res), 'error');
         return;
       }
-      
-      // Try to change password via API
-      try {
-        const response = await fetch('/api/change-password', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: currentUser.email,
-            currentPassword,
-            newPassword
-          })
-        });
-        
-        if (response.ok) {
-          showSuccessMessage('Password changed successfully!');
-          this.reset();
-        } else {
-          const data = await response.json();
-          showErrorMessage(data.error || 'Failed to change password');
+      toast('Appearance saved.');
+    } catch {
+      toast('Saved on this device only. The server could not be reached.', 'error');
+    }
+  }
+
+  function doLogout() {
+    localStorage.removeItem('currentUser');
+    sessionStorage.removeItem('quizPromptDismissed');
+    sessionStorage.removeItem('loginNext');
+    const finish = () => {
+      window.location.href = '/';
+    };
+    if (window.MindfulAuth && typeof MindfulAuth.logout === 'function') {
+      MindfulAuth.logout().finally(finish);
+      return;
+    }
+    finish();
+  }
+
+  async function deleteAccount(event) {
+    event.preventDefault();
+    const confirmText = document.getElementById('delete-confirm').value.trim();
+    const password = document.getElementById('delete-password').value;
+    if (confirmText !== 'DELETE') {
+      toast('Type DELETE to confirm.', 'error');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/delete-account', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: currentUser.email,
+          password,
+          confirm: confirmText,
+        }),
+      });
+      if (!res.ok) {
+        toast(await readApiError(res), 'error');
+        return;
+      }
+      if (window.MindfulAuth && typeof MindfulAuth.deleteCurrentUser === 'function') {
+        try {
+          await MindfulAuth.deleteCurrentUser(password);
+        } catch (err) {
+          console.warn('Firebase account delete skipped:', err.message);
         }
-      } catch (error) {
-        showErrorMessage('Unable to change password (offline mode)');
       }
-    });
+      localStorage.removeItem('currentUser');
+      localStorage.removeItem('userPreferences');
+      window.location.href = '/';
+    } catch {
+      toast('Could not delete the account right now.', 'error');
+    }
   }
-  
-  /**
-   * Handle Notification Settings Form
-   */
-  const notificationForm = document.querySelector('#notifications .form-group button');
-  if (notificationForm) {
-    notificationForm.addEventListener('click', function(event) {
-      event.preventDefault();
-      
-      const checkboxes = document.querySelectorAll('#notifications input[type="checkbox"]');
-      const emailNotifications = checkboxes[0].checked;
-      const newsletter = checkboxes[1].checked;
-      const communityUpdates = checkboxes[2].checked;
-      
-      // Save to localStorage
-      localStorage.setItem('emailNotifications', JSON.stringify(emailNotifications));
-      localStorage.setItem('newsletter', JSON.stringify(newsletter));
-      localStorage.setItem('communityUpdates', JSON.stringify(communityUpdates));
-      
-      showSuccessMessage('Notification preferences saved!');
-    });
-  }
-  
-  /**
-   * Handle Privacy Settings Form
-   */
-  const privacyForm = document.querySelector('#privacy .form-group button');
-  if (privacyForm) {
-    privacyForm.addEventListener('click', function(event) {
-      event.preventDefault();
-      
-      const profileVisibility = document.querySelector('.privacy-select').value;
-      const checkboxes = document.querySelectorAll('#privacy input[type="checkbox"]');
-      const activityStatus = checkboxes[0].checked;
-      const dataUsage = checkboxes[1].checked;
-      
-      // Save to localStorage
-      localStorage.setItem('profileVisibility', profileVisibility);
-      localStorage.setItem('activityStatus', JSON.stringify(activityStatus));
-      localStorage.setItem('dataUsage', JSON.stringify(dataUsage));
-      
-      showSuccessMessage('Privacy settings saved!');
-    });
-  }
-  
-  /**
-   * Handle Appearance Settings Form
-   */
-  const appearanceForm = document.querySelector('#appearance .form-group button');
-  if (appearanceForm) {
-    appearanceForm.addEventListener('click', function(event) {
-      event.preventDefault();
-      
-      const activeTheme = document.querySelector('.theme-option.active span').textContent.toLowerCase();
-      const activeFontSize = document.querySelector('.font-option.active').textContent.toLowerCase();
-      
-      // Already saved when selected, just show confirmation
-      showSuccessMessage('Appearance settings saved!');
-    });
-  }
-  
-  // Add animations to settings elements
-  document.querySelectorAll('.settings-section:not(.active)').forEach(section => {
-    section.style.display = 'none';
-  });
+
+  const waitForAuth = setInterval(() => {
+    if (window.MindfulAuth) {
+      clearInterval(waitForAuth);
+      setPasswordAvailability();
+    }
+  }, 250);
+  setTimeout(() => clearInterval(waitForAuth), 4000);
 });

@@ -48,6 +48,33 @@
     return next ? `/?login=1&next=${encodeURIComponent(next)}` : '/?login=1';
   }
 
+  function applySavedAppearance() {
+    try {
+      const prefs = JSON.parse(localStorage.getItem('userPreferences') || '{}');
+      const appearance = prefs.appearance || {};
+      const theme = appearance.theme || localStorage.getItem('userTheme') || 'light';
+      const fontSize = appearance.fontSize || localStorage.getItem('userFontSize') || 'medium';
+      const resolvedTheme =
+        theme === 'system'
+          ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          : theme;
+
+      document.documentElement.setAttribute('data-theme', resolvedTheme);
+      document.documentElement.setAttribute('data-font-size', fontSize);
+      document.documentElement.setAttribute('data-high-contrast', appearance.highContrast ? 'true' : 'false');
+      document.documentElement.setAttribute('data-reduce-motion', appearance.reduceAnimations ? 'true' : 'false');
+      document.documentElement.setAttribute('data-larger-focus', appearance.largerFocus ? 'true' : 'false');
+      document.documentElement.setAttribute('data-color-blind', appearance.colorBlindMode ? 'true' : 'false');
+
+      const sizes = { small: '15px', medium: '16px', large: '18px' };
+      document.documentElement.style.fontSize = sizes[fontSize] || sizes.medium;
+    } catch {
+      /* keep defaults */
+    }
+  }
+
+  applySavedAppearance();
+
   const path = currentPath();
   const user = getUser();
 

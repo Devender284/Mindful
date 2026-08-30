@@ -296,6 +296,29 @@ header.site-header .menu-toggle.active span:nth-child(3) {
   }
 }
 
+html[data-reduce-motion="true"] *,
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-larger-focus="true"] :focus-visible {
+  outline: 3px solid #189ab4 !important;
+  outline-offset: 3px !important;
+}
+
+html[data-high-contrast="true"] {
+  --navy: #032433;
+  --blue: #0e6f86;
+}
+
+html[data-color-blind="true"] {
+  --mint: #e8c547;
+}
+
 @media (max-width: 640px) {
   header.site-header .logo-text {
     display: none !important;

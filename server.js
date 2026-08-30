@@ -23,19 +23,26 @@ if (isProduction) {
   app.set('trust proxy', 1);
 }
 
+function normalizeOrigin(value) {
+  return String(value || '').trim().replace(/\/$/, '');
+}
+
 app.use(helmet({
   contentSecurityPolicy: false,
   crossOriginEmbedderPolicy: false,
 }));
 
-// CORS: wildcard is for local dev only
-let allowedOrigin = process.env.FRONTEND_ORIGIN;
+// CORS: wildcard is for local dev only. Render sets RENDER_EXTERNAL_URL automatically.
+const renderOrigin = process.env.RENDER_EXTERNAL_URL
+  ? normalizeOrigin(process.env.RENDER_EXTERNAL_URL)
+  : (process.env.RENDER_EXTERNAL_HOSTNAME ? `https://${process.env.RENDER_EXTERNAL_HOSTNAME}` : '');
+let allowedOrigin = normalizeOrigin(process.env.FRONTEND_ORIGIN);
 if (!allowedOrigin) {
-  allowedOrigin = isProduction ? '' : '*';
+  allowedOrigin = renderOrigin || (isProduction ? '' : '*');
 }
 if (isProduction && allowedOrigin === '*') {
   console.warn('⚠️ FRONTEND_ORIGIN=* is not allowed in production. Set FRONTEND_ORIGIN to your public URL.');
-  allowedOrigin = '';
+  allowedOrigin = renderOrigin || '';
 }
 if (isProduction && !allowedOrigin) {
   console.warn('⚠️ FRONTEND_ORIGIN is not set. Browser calls from another origin will be blocked.');
@@ -48,7 +55,13 @@ try {
   corsMiddleware = cors({
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
-    if (allowedOrigin === '*' || (allowedOrigin && allowedOrigin.split(',').includes(origin))) {
+    const incoming = normalizeOrigin(origin);
+    const allowed = new Set(
+      [allowedOrigin, renderOrigin]
+        .filter(Boolean)
+        .flatMap((item) => item.split(',').map((part) => normalizeOrigin(part)))
+    );
+    if (allowed.has('*') || allowed.has(incoming)) {
       return callback(null, true);
     }
     callback(new Error('CORS policy: Origin not allowed'), false);
@@ -368,6 +381,7 @@ const UserSchema = new mongoose.Schema({
   age: Number,
   gender: String,
   medicalHistory: String,
+  bio: String,
   currentMedications: String,
   preferences: {
     notificationFrequency: String,
@@ -376,6 +390,8 @@ const UserSchema = new mongoose.Schema({
     profileVisibility: String,
     activityStatus: Boolean,
     dataUsage: Boolean,
+    notifications: mongoose.Schema.Types.Mixed,
+    privacy: mongoose.Schema.Types.Mixed,
     appearance: mongoose.Schema.Types.Mixed,
   },
   quizCompleted: Boolean,
@@ -441,6 +457,10 @@ const UserSchema = new mongoose.Schema({
 });
 
 const User = mongoose.model('User', UserSchema);
+
+app.get('/healthz', (_req, res) => {
+  res.status(200).send('ok');
+});
 
 app.get('/api/health', (req, res) => {
   const states = ['disconnected', 'connected', 'connecting', 'disconnecting'];
@@ -688,6 +708,22 @@ async function findUserByEmail(email) {
   });
 }
 
+async function ensureUserByEmail(email, extras) {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return null;
+  const existing = await findUserByEmail(normalized);
+  if (existing) return existing;
+  const extra = extras || {};
+  return User.create({
+    email: normalized,
+    name: extra.name || normalized.split('@')[0],
+    bio: extra.bio || '',
+    quizCompleted: false,
+    quizScore: 0,
+    registrationDate: new Date(),
+  });
+}
+
 function authProviderFromToken(decoded) {
   const provider = decoded.firebase && decoded.firebase.sign_in_provider;
   if (provider === 'google.com') return 'google';
@@ -822,61 +858,68 @@ app.get('/api/auth/me', firebaseAuth, async (req, res) => {
 
 // ================== SETTINGS ==================
 
-// Update user profile
-app.post('/api/update-profile', async (req, res) => {
-  const { email, name, bio } = req.body;
-  
-  if (!email) {
-    return res.status(400).json({ error: 'Email is required' });
-  }
-  
+app.get('/api/settings/:email', async (req, res) => {
   try {
-    const user = await User.findOneAndUpdate(
-      { email },
-      { name, medicalHistory: bio },
-      { new: true }
-    );
-    
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-    
-    res.json({ message: 'Profile updated successfully', user });
+    const user = await findUserByEmail(req.params.email);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    res.json({
+      name: user.name || '',
+      email: user.email,
+      bio: user.bio || '',
+      hasPassword: Boolean(user.password),
+      quizCompleted: !!user.quizCompleted,
+      preferences: user.preferences || {},
+    });
+  } catch (error) {
+    console.error('Settings load error:', error);
+    res.status(500).json({ error: 'Failed to load settings' });
+  }
+});
+
+app.post('/api/update-profile', async (req, res) => {
+  const email = normalizeEmail(req.body && req.body.email);
+  const name = String((req.body && req.body.name) || '').trim();
+  const bio = String((req.body && req.body.bio) || '').trim();
+
+  if (!email) return res.status(400).json({ error: 'Email is required' });
+  if (!name) return res.status(400).json({ error: 'Full name is required' });
+
+  try {
+    const user = await ensureUserByEmail(email, { name, bio });
+    user.name = name;
+    user.bio = bio;
+    await user.save();
+    res.json({ message: 'Profile updated successfully', name: user.name, bio: user.bio, email: user.email });
   } catch (error) {
     console.error('Profile update error:', error);
     res.status(500).json({ error: 'Failed to update profile' });
   }
 });
 
-// Change password
 app.post('/api/change-password', async (req, res) => {
-  const { email, currentPassword, newPassword } = req.body;
-  
+  const email = normalizeEmail(req.body && req.body.email);
+  const { currentPassword, newPassword } = req.body || {};
+
   if (!email || !currentPassword || !newPassword) {
     return res.status(400).json({ error: 'All fields are required' });
   }
-  
+  if (String(newPassword).length < 6) {
+    return res.status(400).json({ error: 'New password must be at least 6 characters' });
+  }
+
   try {
-    const user = await User.findOne({ email });
-    
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+    const user = await findUserByEmail(email);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (!user.password) {
+      return res.status(400).json({
+        error: 'This account uses Firebase sign-in, so password cannot be changed here.',
+      });
     }
-    
-    // Verify current password
     if (!bcrypt.compareSync(currentPassword, user.password)) {
       return res.status(401).json({ error: 'Current password is incorrect' });
     }
-    
-    // Hash new password
-    const hashedPassword = bcrypt.hashSync(newPassword, 10);
-    
-    // Update password
-    await User.findOneAndUpdate(
-      { email },
-      { password: hashedPassword }
-    );
-    
+    user.password = bcrypt.hashSync(newPassword, 10);
+    await user.save();
     res.json({ message: 'Password changed successfully' });
   } catch (error) {
     console.error('Password change error:', error);
@@ -884,84 +927,86 @@ app.post('/api/change-password', async (req, res) => {
   }
 });
 
-// Update notification preferences
 app.post('/api/preferences/notifications', async (req, res) => {
-  const { email, emailNotifications, newsletter, communityUpdates } = req.body;
-  
-  if (!email) {
-    return res.status(400).json({ error: 'Email is required' });
-  }
-  
-  try {
-    const user = await User.findOneAndUpdate(
-      { email },
-      { 
-        'preferences.notificationFrequency': emailNotifications ? 'weekly' : 'never',
-        'preferences.activityReminders': communityUpdates
-      },
-      { new: true }
-    );
-    
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+  const email = normalizeEmail(req.body && req.body.email);
+  if (!email) return res.status(400).json({ error: 'Email is required' });
+
+  const notifications = (req.body && req.body.notifications) || {};
+  const frequency = (req.body && (req.body.frequency || req.body.notificationFrequency)) || '';
+
+    try {
+    const user = await ensureUserByEmail(email);
+    if (!user) return res.status(400).json({ error: 'Email is required' });
+    user.preferences = user.preferences || {};
+    user.preferences.notifications = notifications;
+    if (frequency) user.preferences.notificationFrequency = frequency;
+    if (typeof notifications.moodReminders === 'boolean') {
+      user.preferences.activityReminders = notifications.moodReminders;
     }
-    
-    res.json({ message: 'Notification preferences updated', user });
+    user.markModified('preferences');
+    await user.save();
+    res.json({ message: 'Notification preferences updated' });
   } catch (error) {
     console.error('Notification update error:', error);
     res.status(500).json({ error: 'Failed to update preferences' });
   }
 });
 
-// Update privacy settings
 app.post('/api/preferences/privacy', async (req, res) => {
-  const { email, profileVisibility, activityStatus, dataUsage } = req.body;
-  
-  if (!email) {
-    return res.status(400).json({ error: 'Email is required' });
-  }
-  
-  try {
-    const user = await User.findOneAndUpdate(
-      { email },
-      { preferences: { profileVisibility, activityStatus, dataUsage } },
-      { new: true }
-    );
-    
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-    
-    res.json({ message: 'Privacy settings updated', user });
+  const email = normalizeEmail(req.body && req.body.email);
+  if (!email) return res.status(400).json({ error: 'Email is required' });
+
+  const body = req.body || {};
+  const privacy = body.privacy && typeof body.privacy === 'object' ? body.privacy : null;
+  const profileVisibility = (privacy && privacy.profileVisibility) || body.profileVisibility;
+  const activityStatus = privacy
+    ? Boolean(privacy.onlineStatus)
+    : body.activityStatus;
+  const dataUsage = privacy
+    ? Boolean(privacy.analytics)
+    : body.dataUsage;
+
+    try {
+    const user = await ensureUserByEmail(email);
+    if (!user) return res.status(400).json({ error: 'Email is required' });
+    user.preferences = user.preferences || {};
+    if (privacy) user.preferences.privacy = privacy;
+    if (profileVisibility != null) user.preferences.profileVisibility = profileVisibility;
+    if (activityStatus != null) user.preferences.activityStatus = activityStatus;
+    if (dataUsage != null) user.preferences.dataUsage = dataUsage;
+    user.markModified('preferences');
+    await user.save();
+    res.json({ message: 'Privacy settings updated' });
   } catch (error) {
     console.error('Privacy update error:', error);
     res.status(500).json({ error: 'Failed to update privacy settings' });
   }
 });
 
-// Delete account
 app.post('/api/delete-account', async (req, res) => {
-  const { email, password } = req.body;
-  
-  if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required' });
+  const email = normalizeEmail(req.body && req.body.email);
+  const password = req.body && req.body.password;
+  const confirm = String((req.body && req.body.confirm) || '').trim();
+
+  if (!email) return res.status(400).json({ error: 'Email is required' });
+  if (confirm !== 'DELETE') {
+    return res.status(400).json({ error: 'Type DELETE to confirm account deletion' });
   }
-  
+
   try {
-    const user = await User.findOne({ email });
-    
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
+    const user = await findUserByEmail(email);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+
+    if (user.password) {
+      if (!password) {
+        return res.status(400).json({ error: 'Password is required to delete this account' });
+      }
+      if (!bcrypt.compareSync(password, user.password)) {
+        return res.status(401).json({ error: 'Password is incorrect' });
+      }
     }
-    
-    // Verify password before deletion
-    if (!bcrypt.compareSync(password, user.password)) {
-      return res.status(401).json({ error: 'Password is incorrect' });
-    }
-    
-    // Delete user
-    await User.findOneAndDelete({ email });
-    
+
+    await User.deleteOne({ _id: user._id });
     res.json({ message: 'Account deleted successfully' });
   } catch (error) {
     console.error('Account deletion error:', error);
@@ -1179,19 +1224,19 @@ ${transcript}`;
   }
 });
 
-// Appearance preferences (best-effort sync; primary store is client localStorage)
 async function updateAppearancePreferences(req, res) {
-  const { email, appearance } = req.body;
+  const email = normalizeEmail(req.body && req.body.email);
+  const appearance = (req.body && req.body.appearance) || {};
   if (!email) return res.status(400).json({ error: 'Email is required' });
 
-  try {
-    const user = await User.findOneAndUpdate(
-      { email },
-      { $set: { 'preferences.appearance': appearance || {} } },
-      { new: true }
-    );
-    if (!user) return res.status(404).json({ error: 'User not found' });
-    res.json({ message: 'Appearance preferences updated', user });
+    try {
+    const user = await ensureUserByEmail(email);
+    if (!user) return res.status(400).json({ error: 'Email is required' });
+    user.preferences = user.preferences || {};
+    user.preferences.appearance = appearance;
+    user.markModified('preferences');
+    await user.save();
+    res.json({ message: 'Appearance preferences updated' });
   } catch (error) {
     console.error('Appearance update error:', error);
     res.status(500).json({ error: 'Failed to update appearance preferences' });

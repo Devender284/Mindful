@@ -1,136 +1,326 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"/>
-  <link rel="stylesheet" href="/assets/css/header.css"/>
-  <script src="/assets/js/site-nav.js"></script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Settings - Mindful AI</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"/>
+  <link rel="stylesheet" href="/assets/css/header.css"/>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="settings.css">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <script src="/assets/js/site-nav.js"></script>
 </head>
 <body>
   <header id="site-header" class="site-header"></header>
-  
-  <main class="main-content">
-    <div class="container">
-      <!-- Settings Header -->
-      <section class="settings-header fade-in">
-        <h1 class="main-title">Settings</h1>
-        <div class="user-profile">
-          <div class="user-avatar">
-            <div class="avatar-placeholder">JD</div>
-          </div>
-          <div class="user-info">
-            <h2 class="user-name">Jane Doe</h2>
-            <p class="user-email">jane.doe@example.com</p>
+
+  <main class="settings-page">
+    <div class="settings-wrap">
+      <section class="settings-hero">
+        <div>
+          <p class="eyebrow">Your account</p>
+          <h1>Settings</h1>
+          <p class="lede">Manage your profile, notifications, privacy, and how Mindful AI looks.</p>
+        </div>
+        <div class="profile-chip">
+          <div class="avatar-placeholder" id="settings-avatar">U</div>
+          <div>
+            <h2 class="user-name" id="settings-name">Loading…</h2>
+            <p class="user-email" id="settings-email"></p>
+            <span class="status-pill" id="quiz-status">Check-in pending</span>
           </div>
         </div>
       </section>
 
-      <!-- Settings Content -->
-      <div class="settings-container">
-        <!-- Settings Sidebar -->
-        <div class="settings-sidebar fade-in delay-1">
-          <ul class="settings-menu">
-            <li class="menu-item active" data-section="account">Account</li>
-            <li class="menu-item" data-section="notifications">Notifications</li>
-            <li class="menu-item" data-section="privacy">Privacy</li>
-            <li class="menu-item" data-section="appearance">Appearance</li>
-          </ul>
-        </div>
+      <div class="settings-layout">
+        <nav class="settings-sidebar" aria-label="Settings sections">
+          <button type="button" class="menu-item active" data-section="account">
+            <i class="fa-solid fa-user"></i> Account
+          </button>
+          <button type="button" class="menu-item" data-section="notifications">
+            <i class="fa-solid fa-bell"></i> Notifications
+          </button>
+          <button type="button" class="menu-item" data-section="privacy">
+            <i class="fa-solid fa-shield-halved"></i> Privacy
+          </button>
+          <button type="button" class="menu-item" data-section="appearance">
+            <i class="fa-solid fa-palette"></i> Appearance
+          </button>
+        </nav>
 
-        <!-- Settings Content -->
-        <div class="settings-content fade-in delay-2">
-          <!-- Account Settings Section -->
-          <div id="account" class="settings-section active">
-            <h2 class="section-title">Account Settings</h2>
-            <form class="settings-form">
+        <div class="settings-content">
+          <section id="account" class="settings-section active">
+            <h2 class="section-title">Account</h2>
+            <form id="account-form" class="settings-form">
               <div class="form-group">
-                <label for="fullname">Full Name</label>
-                <input type="text" id="fullname" name="fullname" value="Jane Doe">
+                <label for="fullname">Full name</label>
+                <input type="text" id="fullname" name="fullname" autocomplete="name" required>
               </div>
               <div class="form-group">
                 <label for="email">Email</label>
-                <input type="email" id="email" name="email" value="jane.doe@example.com">
+                <input type="email" id="email" name="email" readonly>
+                <p class="field-hint">Email is used to find your saved data and cannot be changed here.</p>
               </div>
               <div class="form-group">
                 <label for="bio">Bio</label>
-                <textarea id="bio" name="bio" rows="3">Mental health advocate and community supporter.</textarea>
+                <textarea id="bio" name="bio" rows="3" maxlength="400" placeholder="A short note about you (optional)"></textarea>
               </div>
               <div class="form-group">
-                <button type="submit" class="save-btn">Save Changes</button>
+                <button type="submit" class="save-btn" id="save-profile-btn">Save profile</button>
               </div>
             </form>
+
             <div class="settings-divider"></div>
-            <div class="password-section">
+
+            <div class="password-section" id="password-section">
               <h3>Password</h3>
-              <form class="password-form">
+              <p class="section-copy" id="password-help">Use a password at least 6 characters long.</p>
+              <form id="password-form" class="password-form">
                 <div class="form-group">
-                  <label for="current-password">Current Password</label>
-                  <input type="password" id="current-password" name="current-password">
+                  <label for="current-password">Current password</label>
+                  <input type="password" id="current-password" name="current-password" autocomplete="current-password">
                 </div>
                 <div class="form-group">
-                  <label for="new-password">New Password</label>
-                  <input type="password" id="new-password" name="new-password">
+                  <label for="new-password">New password</label>
+                  <input type="password" id="new-password" name="new-password" autocomplete="new-password" minlength="6">
                 </div>
                 <div class="form-group">
-                  <label for="confirm-password">Confirm New Password</label>
-                  <input type="password" id="confirm-password" name="confirm-password">
+                  <label for="confirm-password">Confirm new password</label>
+                  <input type="password" id="confirm-password" name="confirm-password" autocomplete="new-password" minlength="6">
                 </div>
                 <div class="form-group">
-                  <button type="submit" class="save-btn">Update Password</button>
+                  <button type="submit" class="save-btn">Update password</button>
                 </div>
               </form>
             </div>
+            <div class="info-card hidden" id="password-locked">
+              This account signs in with Google or another provider, so the password cannot be changed here.
+            </div>
+
             <div class="settings-divider"></div>
+
             <div class="logout-section">
               <h3>Session</h3>
-              <p>You are currently logged in. You can log out of your account here.</p>
-              <button id="logout-btn" class="logout-btn">Log Out</button>
+              <p class="section-copy">Sign out of Mindful AI on this device. Your saved data stays in your account.</p>
+              <button type="button" id="logout-btn" class="logout-btn">Log out</button>
             </div>
+
             <div class="settings-divider"></div>
+
             <div class="danger-zone">
-              <h3>Danger Zone</h3>
-              <p>Once you delete your account, there is no going back. Please be certain.</p>
-              <button class="delete-account-btn">Delete Account</button>
+              <h3>Delete account</h3>
+              <p class="section-copy">This removes your profile, mood logs, diary, and quiz data from Mindful AI. It cannot be undone.</p>
+              <button type="button" id="delete-account-btn" class="delete-account-btn">Delete account</button>
             </div>
-          </div>
+          </section>
 
-          <!-- Notifications Settings Section -->
-          <div id="notifications" class="settings-section">
-            <h2 class="section-title">Notification Settings</h2>
-            <p style="color: #666; margin-bottom: 20px;">Manage your notification preferences including email frequency, notification types, and delivery methods.</p>
-            <div class="form-group">
-              <a href="/settings/notifications.html" class="save-btn" style="display: inline-block; text-decoration: none; text-align: center;">🔔 Open Notification Settings</a>
-            </div>
-          </div>
+          <section id="notifications" class="settings-section">
+            <h2 class="section-title">Notifications</h2>
+            <p class="section-copy">Choose what Mindful AI can remind you about. These preferences are saved to your account.</p>
 
-          <!-- Privacy Settings Section -->
-          <div id="privacy" class="settings-section">
-            <h2 class="section-title">Privacy Settings</h2>
-            <p style="color: #666; margin-bottom: 20px;">Manage your privacy preferences including profile visibility, activity status, and data usage.</p>
-            <div class="form-group">
-              <a href="/settings/privacy.html" class="save-btn" style="display: inline-block; text-decoration: none; text-align: center;">🔒 Open Privacy Settings</a>
+            <div class="option-list">
+              <label class="option-row">
+                <div>
+                  <h3>Account activity</h3>
+                  <p>Login alerts, password changes, and security updates</p>
+                </div>
+                <input type="checkbox" id="notif-accountActivity" checked>
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Mood reminders</h3>
+                  <p>Reminders to log your daily mood and check-ins</p>
+                </div>
+                <input type="checkbox" id="notif-moodReminders" checked>
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Content updates</h3>
+                  <p>New articles, resources, and wellness tips</p>
+                </div>
+                <input type="checkbox" id="notif-contentUpdates" checked>
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Community messages</h3>
+                  <p>Replies and interactions in community discussions</p>
+                </div>
+                <input type="checkbox" id="notif-communityMessages">
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Browser notifications</h3>
+                  <p>On-screen alerts while you are using Mindful AI</p>
+                </div>
+                <input type="checkbox" id="notif-browserNotifications">
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Sound effects</h3>
+                  <p>Play a sound when a notification arrives</p>
+                </div>
+                <input type="checkbox" id="notif-soundEffects">
+              </label>
             </div>
-          </div>
 
-          <!-- Appearance Settings Section -->
-          <div id="appearance" class="settings-section">
-            <h2 class="section-title">Appearance Settings</h2>
-            <p style="color: #666; margin-bottom: 20px;">Customize the look and feel of Mindful AI with different themes, font sizes, and accessibility options.</p>
-            <div class="form-group">
-              <a href="/settings/appearance.html" class="save-btn" style="display: inline-block; text-decoration: none; text-align: center;">🎨 Open Appearance Settings</a>
+            <h3 class="subhead">Email frequency</h3>
+            <div class="choice-row" id="frequency-options">
+              <button type="button" class="choice-chip" data-frequency="instant">Instantly</button>
+              <button type="button" class="choice-chip selected" data-frequency="daily">Daily digest</button>
+              <button type="button" class="choice-chip" data-frequency="weekly">Weekly digest</button>
+              <button type="button" class="choice-chip" data-frequency="never">Never</button>
             </div>
-          </div>
+
+            <div class="form-group">
+              <button type="button" class="save-btn" id="save-notifications-btn">Save notifications</button>
+            </div>
+          </section>
+
+          <section id="privacy" class="settings-section">
+            <h2 class="section-title">Privacy</h2>
+            <p class="section-copy">Control who can see your profile and how usage data is used to improve Mindful AI.</p>
+
+            <div class="form-group">
+              <label for="profileVisibility">Who can see your profile</label>
+              <select id="profileVisibility" class="privacy-select">
+                <option value="private">Only you</option>
+                <option value="friends-only">Friends only</option>
+                <option value="community" selected>Community members</option>
+                <option value="public">Public</option>
+              </select>
+            </div>
+
+            <div class="option-list">
+              <label class="option-row">
+                <div>
+                  <h3>Online status</h3>
+                  <p>Let others see when you are active</p>
+                </div>
+                <input type="checkbox" id="privacy-onlineStatus" checked>
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Last seen</h3>
+                  <p>Show when you were last active</p>
+                </div>
+                <input type="checkbox" id="privacy-lastSeen" checked>
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Activity feed</h3>
+                  <p>Let others see mood entries and community activity</p>
+                </div>
+                <input type="checkbox" id="privacy-activityFeed">
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Usage analytics</h3>
+                  <p>Help improve Mindful AI with anonymous usage data</p>
+                </div>
+                <input type="checkbox" id="privacy-analytics" checked>
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Personalization</h3>
+                  <p>Use your activity to tailor recommendations</p>
+                </div>
+                <input type="checkbox" id="privacy-personalization" checked>
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Cookies</h3>
+                  <p>Allow cookies needed for sign-in and saved preferences</p>
+                </div>
+                <input type="checkbox" id="privacy-cookies" checked>
+              </label>
+            </div>
+
+            <div class="form-group">
+              <button type="button" class="save-btn" id="save-privacy-btn">Save privacy</button>
+            </div>
+          </section>
+
+          <section id="appearance" class="settings-section">
+            <h2 class="section-title">Appearance</h2>
+            <p class="section-copy">Preview updates immediately. Save to keep them on this device and your account.</p>
+
+            <h3 class="subhead">Theme</h3>
+            <div class="theme-options" id="theme-options">
+              <button type="button" class="theme-option active" data-theme="light">
+                <span class="theme-preview light-theme"></span>
+                <span>Light</span>
+              </button>
+              <button type="button" class="theme-option" data-theme="dark">
+                <span class="theme-preview dark-theme"></span>
+                <span>Dark</span>
+              </button>
+              <button type="button" class="theme-option" data-theme="ocean">
+                <span class="theme-preview ocean-theme"></span>
+                <span>Ocean</span>
+              </button>
+              <button type="button" class="theme-option" data-theme="forest">
+                <span class="theme-preview forest-theme"></span>
+                <span>Forest</span>
+              </button>
+              <button type="button" class="theme-option" data-theme="sunset">
+                <span class="theme-preview sunset-theme"></span>
+                <span>Sunset</span>
+              </button>
+              <button type="button" class="theme-option" data-theme="system">
+                <span class="theme-preview system-theme"></span>
+                <span>System</span>
+              </button>
+            </div>
+
+            <h3 class="subhead">Font size</h3>
+            <div class="font-options" id="font-options">
+              <button type="button" class="font-option" data-size="small">Small</button>
+              <button type="button" class="font-option active" data-size="medium">Medium</button>
+              <button type="button" class="font-option" data-size="large">Large</button>
+            </div>
+
+            <h3 class="subhead">Accessibility</h3>
+            <div class="option-list">
+              <label class="option-row">
+                <div>
+                  <h3>High contrast</h3>
+                  <p>Increase contrast for easier reading</p>
+                </div>
+                <input type="checkbox" id="appear-highContrast">
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Reduce animations</h3>
+                  <p>Minimize motion and transitions</p>
+                </div>
+                <input type="checkbox" id="appear-reduceAnimations">
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Larger focus rings</h3>
+                  <p>Make keyboard focus easier to see</p>
+                </div>
+                <input type="checkbox" id="appear-largerFocus">
+              </label>
+              <label class="option-row">
+                <div>
+                  <h3>Color-blind friendly accents</h3>
+                  <p>Use higher-contrast accent colors</p>
+                </div>
+                <input type="checkbox" id="appear-colorBlindMode">
+              </label>
+            </div>
+
+            <div class="form-group">
+              <button type="button" class="save-btn" id="save-appearance-btn">Save appearance</button>
+            </div>
+          </section>
         </div>
       </div>
     </div>
   </main>
 
   <footer class="footer">
-    <div class="container">
+    <div class="settings-wrap">
       <div class="footer-content">
         <div class="footer-logo">
           <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="heart-icon"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"></path></svg>
@@ -139,26 +329,48 @@
         <p class="footer-tagline">Supporting mental health awareness and recovery</p>
       </div>
       <div class="footer-copyright">
-    <div class="footer-links"><a href="/privacy/">Privacy</a> · <a href="/terms/">Terms</a> · <a href="/contact/">Contact</a></div>
-    <p>&copy; <span id="current-year"></span> Mindful AI. All rights reserved.</p>
+        <div class="footer-links"><a href="/privacy/">Privacy</a> · <a href="/terms/">Terms</a> · <a href="/contact/">Contact</a></div>
+        <p>&copy; <span id="current-year"></span> Mindful AI. All rights reserved.</p>
       </div>
     </div>
   </footer>
 
-  <!-- Logout Confirmation Modal -->
-  <div id="logout-modal" class="modal">
-    <div class="modal-content">
-      <span class="close-modal">&times;</span>
-      <h2>Log Out</h2>
-      <p>Are you sure you want to log out of your account?</p>
+  <div id="logout-modal" class="modal" hidden>
+    <div class="modal-content" role="dialog" aria-labelledby="logout-title">
+      <button type="button" class="close-modal" data-close="logout-modal" aria-label="Close">&times;</button>
+      <h2 id="logout-title">Log out</h2>
+      <p>Are you sure you want to log out of this device?</p>
       <div class="modal-buttons">
-        <button id="cancel-logout" class="cancel-btn">Cancel</button>
-        <button id="confirm-logout" class="confirm-btn">Yes, Log Out</button>
+        <button type="button" id="cancel-logout" class="cancel-btn">Cancel</button>
+        <button type="button" id="confirm-logout" class="confirm-btn">Yes, log out</button>
       </div>
     </div>
   </div>
 
-  <script src="/about/about.js"></script>
+  <div id="delete-modal" class="modal" hidden>
+    <div class="modal-content" role="dialog" aria-labelledby="delete-title">
+      <button type="button" class="close-modal" data-close="delete-modal" aria-label="Close">&times;</button>
+      <h2 id="delete-title">Delete account</h2>
+      <p>This permanently removes your Mindful AI data. Type <strong>DELETE</strong> to confirm.</p>
+      <form id="delete-form">
+        <div class="form-group">
+          <label for="delete-confirm">Confirmation</label>
+          <input type="text" id="delete-confirm" autocomplete="off" placeholder="DELETE">
+        </div>
+        <div class="form-group" id="delete-password-group">
+          <label for="delete-password">Current password</label>
+          <input type="password" id="delete-password" autocomplete="current-password">
+        </div>
+        <div class="modal-buttons">
+          <button type="button" class="cancel-btn" data-close="delete-modal">Cancel</button>
+          <button type="submit" class="danger-confirm-btn">Delete my account</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
   <script src="setting.js"></script>
   <script>
     document.getElementById('current-year').textContent = new Date().getFullYear();

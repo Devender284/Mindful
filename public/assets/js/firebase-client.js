@@ -148,6 +148,43 @@
     }
   }
 
+  function currentUser() {
+    try {
+      return firebase.auth && firebase.auth().currentUser;
+    } catch {
+      return null;
+    }
+  }
+
+  function signInProviders() {
+    const user = currentUser();
+    return ((user && user.providerData) || []).map((p) => p.providerId);
+  }
+
+  function canChangePassword() {
+    return signInProviders().includes('password');
+  }
+
+  async function changePassword(currentPassword, newPassword) {
+    const auth = await init();
+    const user = auth.currentUser;
+    if (!user || !user.email) throw new Error('Not signed in.');
+    const credential = firebase.auth.EmailAuthProvider.credential(user.email, currentPassword);
+    await user.reauthenticateWithCredential(credential);
+    await user.updatePassword(newPassword);
+  }
+
+  async function deleteCurrentUser(password) {
+    const auth = await init();
+    const user = auth.currentUser;
+    if (!user) return;
+    if (signInProviders().includes('password') && password && user.email) {
+      const credential = firebase.auth.EmailAuthProvider.credential(user.email, password);
+      await user.reauthenticateWithCredential(credential);
+    }
+    await user.delete();
+  }
+
   global.MindfulAuth = {
     init,
     getToken,
@@ -155,6 +192,10 @@
     register,
     login,
     logout,
+    changePassword,
+    deleteCurrentUser,
+    canChangePassword,
+    signInProviders,
     friendlyError,
   };
 })(window);
